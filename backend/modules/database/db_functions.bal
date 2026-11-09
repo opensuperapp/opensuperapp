@@ -146,7 +146,11 @@ public isolated function updateUserConfigs(string uuid, UserConfig userConfig)
     return result.cloneWithType(ExecutionSuccessResult);
 }
 
-# Get FCM tokens for a list of UUIDs with pagination.
+# Get device tokens for a list of UUIDs with pagination.
+#
+# Pagination and `totalResults` cover every token row, FCM and APNs alike, so `pushTokens` can be
+# paged through on its own. `fcmTokens` is the FCM subset of the same page and may hold fewer
+# entries than `itemsPerPage`.
 #
 # + uuids - Array of user UUIDs to retrieve tokens for
 # + startIndex - Start index for pagination
@@ -158,6 +162,7 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
     if countRecord.count == 0 {
         return {
             fcmTokens: [],
+            pushTokens: [],
             totalResults: 0,
             startIndex,
             itemsPerPage: 0
@@ -169,25 +174,36 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
     }
 
     stream<FcmToken, sql:Error?> tokenStream = databaseClient->query(getFcmTokensQuery(uuids, startIndex, itemsPerPage));
-    string[] tokens = check from FcmToken tokenRecord in tokenStream
+    FcmToken[] rows = check from FcmToken tokenRecord in tokenStream
         where tokenRecord.fcmToken != ""
-        select tokenRecord.fcmToken;
+        select tokenRecord;
+
+    string[] fcmTokens = from FcmToken row in rows
+        where row.tokenType == "fcm"
+        select row.fcmToken;
+    PushToken[] pushTokens = from FcmToken row in rows
+        select toPushToken(row);
 
     return {
-        fcmTokens: tokens,
+        fcmTokens,
+        pushTokens,
         totalResults: countRecord.count,
         startIndex,
         itemsPerPage: countRecord.count > itemsPerPage ? itemsPerPage : countRecord.count
     };
 }
 
-# Inserts an FCM token into the `device_token` table for the given UUID.
+# Inserts or updates a device token in the `device_token` table for the given UUID.
 #
 # + uuid - The user UUID
-# + fcmToken - The FCM token to be stored
+# + fcmToken - The device token to be stored
+# + tokenType - Push provider the token belongs to
+# + apnsEnvironment - APNs environment of the token, nil for FCM tokens
 # + return - `ExecutionSuccessResult` if the insertion succeeds, or `error` if it fails
-public isolated function addFcmToken(string uuid, string fcmToken) returns ExecutionSuccessResult|error {
-    sql:ExecutionResult result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken));
+public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType tokenType,
+        ApnsEnvironment? apnsEnvironment) returns ExecutionSuccessResult|error {
+    sql:ExecutionResult result = check databaseClient->execute(
+        addFcmTokenQuery(uuid, fcmToken, tokenType, apnsEnvironment));
     if result.affectedRowCount == 0 {
         return error("Failed to add FCM token.");
     }

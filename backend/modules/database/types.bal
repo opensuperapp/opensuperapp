@@ -139,18 +139,52 @@ public type FcmTokenCount record {|
     int count;
 |};
 
-# Record representing an FCM token for a device associated with a user.
+# Push provider a device token belongs to.
+public type PushTokenType "fcm"|"apns";
+
+# APNs host a device token is valid for.
+public type ApnsEnvironment "development"|"production";
+
+# Record representing a device token row associated with a user.
 public type FcmToken record {|
-    # FCM token for the device
+    # Device token, either an FCM registration token or an APNs device token
     @sql:Column {name: "fcm_token"}
     string fcmToken;
+    # Push provider the token belongs to
+    @sql:Column {name: "token_type"}
+    PushTokenType tokenType;
+    # APNs environment of the token, nil for FCM tokens
+    @sql:Column {name: "apns_environment"}
+    ApnsEnvironment? apnsEnvironment;
+|};
+
+# Request body for registering a device token.
+public type PushTokenRequest record {|
+    # Device token, either an FCM registration token or an APNs device token
+    string token;
+    # Push provider the token belongs to
+    PushTokenType tokenType;
+    # APNs environment of the token. Required for `apns`, ignored for `fcm`
+    ApnsEnvironment environment?;
+|};
+
+# Device token along with the provider needed to deliver to it.
+public type PushToken record {|
+    # Device token, either an FCM registration token or an APNs device token
+    string token;
+    # Push provider the token belongs to
+    PushTokenType tokenType;
+    # APNs environment of the token, present only for `apns` tokens
+    ApnsEnvironment environment?;
 |};
 
 # Response type for paginated FCM tokens.
 public type FcmTokenResponse record {|
-    # Array of FCM tokens
+    # FCM tokens in the page. APNs tokens are left out so FCM-only consumers never receive them
     string[] fcmTokens;
-    # Total FCM Token count
+    # Every token in the page, FCM and APNs, with its type
+    PushToken[] pushTokens;
+    # Total token count across all types
     int totalResults;
     # Start index of response 
     int startIndex;

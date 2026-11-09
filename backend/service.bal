@@ -486,13 +486,19 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
         return fcmTokensResponse;
     }
 
-    # Adds a new FCM token.
+    # Adds a new device token.
+    #
+    # Newer app builds send the token, its type and (for APNs) its environment in the body. Older
+    # builds only send the `fcmToken` query param, which is stored as an FCM token.
     #
     # + ctx - Request context
-    # + fcmToken - The FCM token to be stored
-    # + return - `http:Ok` on success with a confirmation message, or `http:InternalServerError` if the operation fails
-    resource function post users/fcm\-tokens(http:RequestContext ctx, string fcmToken)
-        returns http:Ok|http:InternalServerError {
+    # + fcmToken - The FCM token to be stored, used when no body is sent
+    # + payload - Device token with its type, takes precedence over `fcmToken`
+    # + return - `http:Ok` on success with a confirmation message, `http:BadRequest` if the token or its
+    # environment is missing, or `http:InternalServerError` if the operation fails
+    resource function post users/fcm\-tokens(http:RequestContext ctx, string? fcmToken = (),
+            @http:Payload database:PushTokenRequest? payload = ())
+        returns http:Ok|http:BadRequest|http:InternalServerError {
 
         authorization:CustomJwtPayload|error userInfo = ctx.getWithType(authorization:HEADER_USER_INFO);
         if userInfo is error {
@@ -503,8 +509,28 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
             };
         }
 
-        log:printDebug("Adding FCM token...", userId = userInfo.userId, fcmToken = fcmToken);
-        database:ExecutionSuccessResult|error result = database:addFcmToken(userInfo.userId, fcmToken);
+        string? token = payload is database:PushTokenRequest ? payload.token : fcmToken;
+        if token is () || token.trim() == "" {
+            return <http:BadRequest>{
+                body: {message: "A device token is required, either as the 'token' body field or the 'fcmToken' query param"}
+            };
+        }
+
+        database:PushTokenType tokenType = payload is database:PushTokenRequest ? payload.tokenType : "fcm";
+        database:ApnsEnvironment? apnsEnvironment = ();
+        if payload is database:PushTokenRequest && tokenType == "apns" {
+            apnsEnvironment = payload.environment;
+            if apnsEnvironment is () {
+                return <http:BadRequest>{
+                    body: {message: "'environment' is required when 'tokenType' is 'apns'"}
+                };
+            }
+        }
+
+        log:printDebug("Adding device token...", userId = userInfo.userId, tokenType = tokenType,
+                apnsEnvironment = apnsEnvironment, fcmToken = token);
+        database:ExecutionSuccessResult|error result =
+            database:addFcmToken(userInfo.userId, token, tokenType, apnsEnvironment);
         if result is error {
             string customError = "Error occurred while adding FCM token";
             log:printError(customError, result);
@@ -556,6 +582,7 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
             return <http:Ok>{
                 body: {
                     fcmTokens: [],
+                    pushTokens: [],
                     totalResults: 0,
                     startIndex: request.startIndex,
                     itemsPerPage: 0
@@ -576,6 +603,7 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
         return <http:Ok> {
             body: {
                 fcmTokens: fcmTokensResponse.fcmTokens,
+                pushTokens: fcmTokensResponse.pushTokens,
                 totalResults: fcmTokensResponse.totalResults,
                 startIndex: fcmTokensResponse.startIndex,
                 itemsPerPage: fcmTokensResponse.itemsPerPage

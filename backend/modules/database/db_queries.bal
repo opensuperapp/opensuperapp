@@ -164,7 +164,11 @@ isolated function updateUserConfigsQuery(string uuid, string configKey, string c
             active = ${isActive}
 `;
 
-# Query to get FCM tokens for a given UUID.
+# Query to get device tokens for a given list of UUIDs.
+#
+# Rows are ordered by `token_type` (enum order puts `fcm` before `apns`) and then by `id`, so
+# pagination is stable and every page holding FCM tokens comes before the APNs-only pages. A
+# consumer that stops at the first page with no FCM tokens therefore never misses one.
 #
 # + uuids - Array of user UUIDs to retrieve tokens for
 # + startIndex - Start index for pagination
@@ -174,13 +178,18 @@ public isolated function getFcmTokensQuery(string[] uuids, int startIndex, int i
     returns sql:ParameterizedQuery =>
     sql:queryConcat(`
         SELECT
-            t.fcm_token
+            t.fcm_token,
+            t.token_type,
+            t.apns_environment
         FROM
             device_token t
         INNER JOIN
             user_config uc ON t.user_id = uc.id
         WHERE
-            uc.uuid IN (`, sql:arrayFlattenQuery(uuids), `) LIMIT ${itemsPerPage} OFFSET ${startIndex}
+            uc.uuid IN (`, sql:arrayFlattenQuery(uuids), `)
+        ORDER BY
+            t.token_type, t.id
+        LIMIT ${itemsPerPage} OFFSET ${startIndex}
     `);
 
 # Query to count FCM tokens for a given list of UUIDs.
@@ -202,19 +211,28 @@ public isolated function countFcmTokensQuery(string[] uuids) returns sql:Paramet
 # Query to insert or update an FCM token using UUID.
 #
 # + uuid - The user UUID used to fetch the corresponding `user_id` from `user_config`
-# + fcmToken - The FCM token to be inserted or updated
-# + return - Generated query to insert the FCM token into `device_token` table
-public isolated function addFcmTokenQuery(string uuid, string fcmToken) returns sql:ParameterizedQuery => `
+# + fcmToken - The device token to be inserted or updated
+# + tokenType - Push provider the token belongs to
+# + apnsEnvironment - APNs environment of the token, nil for FCM tokens
+# + return - Generated query to insert the token into `device_token` table
+public isolated function addFcmTokenQuery(string uuid, string fcmToken, PushTokenType tokenType,
+        ApnsEnvironment? apnsEnvironment) returns sql:ParameterizedQuery => `
     INSERT INTO device_token (
         user_id,
         fcm_token,
+        token_type,
+        apns_environment,
         created_at
     ) VALUES (
         (SELECT id FROM user_config WHERE uuid = ${uuid} AND config_key = ${DEFAULT_CONFIG_KEY}),
         ${fcmToken},
+        ${tokenType},
+        ${apnsEnvironment},
         CURRENT_TIMESTAMP
     )
     ON DUPLICATE KEY UPDATE
+        token_type = VALUES(token_type),
+        apns_environment = VALUES(apns_environment),
         created_at = CURRENT_TIMESTAMP
 `;
 
