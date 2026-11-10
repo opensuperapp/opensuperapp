@@ -54,9 +54,12 @@ isolated function generateTargetUsersFilter(string userId) returns sql:Parameter
 # + row - Token row read from the database
 # + return - The token with its type, and its environment when it is an APNs token
 isolated function toPushToken(FcmToken row) returns PushToken {
-    ApnsEnvironment? environment = row.apnsEnvironment;
-    if row.tokenType == "apns" && environment is ApnsEnvironment {
-        return {token: row.fcmToken, tokenType: row.tokenType, environment};
+    if row.tokenType != "apns" {
+        return {token: row.fcmToken, tokenType: "fcm"};
     }
-    return {token: row.fcmToken, tokenType: row.tokenType};
+    string? environment = row.apnsEnvironment;
+    if environment is ApnsEnvironment {
+        return {token: row.fcmToken, tokenType: "apns", environment};
+    }
+    return {token: row.fcmToken, tokenType: "apns"};
 }

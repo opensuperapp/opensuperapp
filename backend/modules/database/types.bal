@@ -150,12 +150,13 @@ public type FcmToken record {|
     # Device token, either an FCM registration token or an APNs device token
     @sql:Column {name: "fcm_token"}
     string fcmToken;
-    # Push provider the token belongs to
+    # Push provider the token belongs to. Read as a string: the SQL connector cannot map an
+    # ENUM column onto a singleton union, so `toPushToken` narrows it
     @sql:Column {name: "token_type"}
-    PushTokenType tokenType;
+    string tokenType;
     # APNs environment of the token, nil for FCM tokens
     @sql:Column {name: "apns_environment"}
-    ApnsEnvironment? apnsEnvironment;
+    string? apnsEnvironment;
 |};
 
 # Request body for registering a device token.
