@@ -30,11 +30,16 @@ const BASE_ENV = {
   EXPO_PUBLIC_ADD_ANDROID_NOTIFICATION_ICON: "true",
   EXPO_PUBLIC_NOTIFICATION_CHANNEL_ID: "test-channel",
   EXPO_PUBLIC_ANDROID_NOTIFICATION_SMALL_ICON_ACCENT_COLOR: "#123456",
+  // Keep a developer's local .env out entirely: otherwise a variable a test
+  // leaves unset is quietly filled back in from it. The CLI and app.config.ts's
+  // `dotenv/config` each load .env, so both are pointed away from it.
+  EXPO_NO_DOTENV: "1",
+  DOTENV_CONFIG_PATH: path.resolve(__dirname, "no-such.env"),
 };
 
 // Runs the real config plugins and returns what prebuild would write, so these
 // assertions check the generated native files rather than app.config.ts itself.
-// Variables set here win over .env, because dotenv never overrides them.
+// Only the variables passed here are seen; .env is never read (see BASE_ENV).
 function introspect(env: Record<string, string | undefined> = {}) {
   const out = execFileSync(
     "npx",
