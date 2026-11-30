@@ -17,6 +17,7 @@ import {
   BASE_URL,
   LAST_SENT_FCM_TOKEN,
   LAST_SENT_PUSH_TOKEN,
+  PUSH_TOKENS_TO_REMOVE,
 } from "@/constants/Constants";
 import { enqueueForReconnect } from "@/utils/offlineQueue";
 import {
@@ -59,6 +60,71 @@ const toRequestBody = (pushToken: PushToken) =>
       }
     : { token: pushToken.token, tokenType: pushToken.tokenType };
 
+// The registration started last, or null once sign-out started: only it may record its
+// token, so a response that arrives late cannot replace a newer token's record. A fresh
+// object per registration, as the offline queue replays the same PushToken.
+let latestRegistration: { token: string } | null = null;
+
+const parseTokens = (raw: string | null): string[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((token): token is string => typeof token === "string")
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+// Reads, changes and writes PUSH_TOKENS_TO_REMOVE in one go, writing only on a change.
+const updateTokensToRemove = async (update: (tokens: string[]) => string[]) => {
+  try {
+    const tokens = parseTokens(await getItemAsync(PUSH_TOKENS_TO_REMOVE));
+    const next = update(tokens);
+    if (next.length === tokens.length && next.every((t, i) => t === tokens[i])) {
+      return;
+    }
+    if (next.length > 0) {
+      await setItemAsync(PUSH_TOKENS_TO_REMOVE, JSON.stringify(next));
+    } else {
+      await deleteItemAsync(PUSH_TOKENS_TO_REMOVE);
+    }
+  } catch (error) {
+    console.error("Error updating the push tokens to remove:", error);
+  }
+};
+
+const addTokenToRemove = (token: string) =>
+  updateTokensToRemove((tokens) =>
+    tokens.includes(token) ? tokens : [...tokens, token]
+  );
+
+/**
+ * Asks the backend to delete a token. True once it is gone: deleted (2xx) or not known
+ * (404). Any other answer, or a request that never reached the server (offline, or no
+ * session), is false, as the token may still be registered.
+ */
+const deleteFromBackend = async (
+  token: string,
+  label: string
+): Promise<boolean> => {
+  try {
+    const response = await apiRequest({
+      url: tokenUrl(token),
+      method: "DELETE",
+    });
+    const gone = isSuccess(response?.status) || response?.status === 404;
+    if (response && !gone) {
+      console.warn(`Failed to delete the ${label}:`, response.status);
+    }
+    return gone;
+  } catch (error: any) {
+    console.warn(`Failed to delete the ${label}:`, error);
+    return error?.response?.status === 404;
+  }
+};
+
 // Hydrate the last sent push token
 export const loadLastSentPushToken = createAsyncThunk(
   "device/loadLastSentPushToken",
@@ -85,7 +151,7 @@ export const loadLastSentPushToken = createAsyncThunk(
  * The stored token is forgotten once the server deleted it (2xx) or does not know it
  * (404). Any other answer (5xx, 401, 403), or a request that never reached the server
  * (offline, or no session yet), leaves it for the next attempt, as the token may still
- * be registered. Sign-out forgets it either way.
+ * be registered. Sign-out keeps it too, for the next sign-in to retry.
  *
  * @param currentToken - The raw token this device registers now.
  */
@@ -101,22 +167,7 @@ export const cleanupLegacyFcmToken = createAsyncThunk(
     }
     if (!legacyToken || legacyToken === currentToken) return;
 
-    let retired = false;
-    try {
-      const response = await apiRequest({
-        url: tokenUrl(legacyToken),
-        method: "DELETE",
-      });
-      retired = isSuccess(response?.status) || response?.status === 404;
-      if (response && !retired) {
-        console.warn("Failed to delete the legacy FCM token:", response.status);
-      }
-    } catch (error: any) {
-      retired = error?.response?.status === 404;
-      console.warn("Failed to delete the legacy FCM token:", error);
-    }
-
-    if (retired) {
+    if (await deleteFromBackend(legacyToken, "legacy FCM token")) {
       try {
         await deleteItemAsync(LAST_SENT_FCM_TOKEN);
       } catch (error) {
@@ -127,24 +178,83 @@ export const cleanupLegacyFcmToken = createAsyncThunk(
 );
 
 /**
+ * Deletes the tokens an earlier sign-out could not confirm it removed
+ * (PUSH_TOKENS_TO_REMOVE), and forgets each once the server deleted it (2xx) or does not
+ * know it (404). One equal to the token this device registers now is kept: deleting it
+ * would drop a working registration, and the registration forgets it.
+ *
+ * @param currentToken - The raw token this device registers now.
+ */
+export const retryPushTokenRemovals = createAsyncThunk(
+  "device/retryPushTokenRemovals",
+  async ({ currentToken }: { currentToken: string }) => {
+    let tokens: string[] = [];
+    try {
+      tokens = parseTokens(await getItemAsync(PUSH_TOKENS_TO_REMOVE));
+    } catch (error) {
+      console.error("Error reading the push tokens to remove:", error);
+      return;
+    }
+
+    const removed = new Set<string>();
+    for (const token of tokens) {
+      if (token === currentToken) continue;
+      if (await deleteFromBackend(token, "unconfirmed push token")) {
+        removed.add(token);
+      }
+    }
+    if (removed.size > 0) {
+      await updateTokensToRemove((pending) =>
+        pending.filter((token) => !removed.has(token))
+      );
+    }
+  }
+);
+
+// Sign-out: the backend confirmed the token is gone, so it needs no retry. Only while it
+// is still the recorded token, in case a newer registration replaced it meanwhile.
+const forgetRemovedPushToken = async (token: string) => {
+  try {
+    if ((await getItemAsync(LAST_SENT_PUSH_TOKEN)) === token) {
+      await deleteItemAsync(LAST_SENT_PUSH_TOKEN);
+    }
+  } catch (error) {
+    console.error("Error clearing the removed push token:", error);
+  }
+};
+
+/**
  * Unregisters this device's push token from the backend, on sign-out. Also deletes a
  * legacy FCM token still on record that differs from it, so a user who signs out
- * before the one-time cleanup ran is not left subscribed through it.
+ * before the one-time cleanup ran is not left subscribed through it, and retries the
+ * tokens an earlier sign-out could not remove. All start at once: signOut only waits so
+ * long before endSession clears the access token they need.
+ *
+ * The token is forgotten once the server deleted it (2xx) or does not know it (404);
+ * otherwise clearLastSentPushToken keeps it for the next sign-in to retry.
  */
 export const disablePushToken = createAsyncThunk(
   "device/disablePushToken",
   async (_, { dispatch, rejectWithValue }) => {
+    let token: string | null = null;
     try {
-      const token = await getItemAsync(LAST_SENT_PUSH_TOKEN);
-      await dispatch(cleanupLegacyFcmToken({ currentToken: token ?? "" }));
+      token = await getItemAsync(LAST_SENT_PUSH_TOKEN);
+      const retiring = Promise.all([
+        dispatch(cleanupLegacyFcmToken({ currentToken: token ?? "" })),
+        dispatch(retryPushTokenRemovals({ currentToken: token ?? "" })),
+      ]);
       if (!token) {
+        await retiring;
         return rejectWithValue("No push token found");
       }
-      const response = await apiRequest({
-        url: tokenUrl(token),
-        method: "DELETE",
-      });
+      const [response] = await Promise.all([
+        apiRequest({ url: tokenUrl(token), method: "DELETE" }),
+        retiring,
+      ]);
 
+      if (isSuccess(response?.status) || response?.status === 404) {
+        await forgetRemovedPushToken(token);
+      }
       if (isSuccess(response?.status)) {
         return response?.data;
       } else {
@@ -153,30 +263,46 @@ export const disablePushToken = createAsyncThunk(
       }
     } catch (error: any) {
       console.error("Error occurred while deleting push token:", error);
+      if (token && error?.response?.status === 404) {
+        await forgetRemovedPushToken(token);
+      }
       return rejectWithValue(error);
     }
   }
 );
 
 /**
- * Forgets the registered push tokens (current and legacy FCM) on this device.
+ * Ends the session's record of its push token, on sign-out. A token still recorded is
+ * one disablePushToken could not confirm it removed (it failed, timed out or never ran):
+ * it moves to PUSH_TOKENS_TO_REMOVE for the next sign-in to delete again, rather than
+ * staying as LAST_SENT_PUSH_TOKEN, which would stop that sign-in from registering it
+ * for the new user. A legacy FCM token stays where it is for the same retry.
+ *
+ * A registration still in flight can no longer record its token (see registerPushToken).
  */
 export const clearLastSentPushToken = createAsyncThunk(
   "device/clearLastSentPushToken",
   async () => {
-    for (const key of [LAST_SENT_PUSH_TOKEN, LAST_SENT_FCM_TOKEN]) {
-      try {
-        await deleteItemAsync(key);
-      } catch (error) {
-        console.error(`Error occurred while clearing ${key}:`, error);
+    latestRegistration = null;
+    try {
+      const token = await getItemAsync(LAST_SENT_PUSH_TOKEN);
+      if (token) {
+        await addTokenToRemove(token);
       }
+      await deleteItemAsync(LAST_SENT_PUSH_TOKEN);
+    } catch (error) {
+      console.error(
+        `Error occurred while clearing ${LAST_SENT_PUSH_TOKEN}:`,
+        error
+      );
     }
   }
 );
 
-// Android: the token an RNFirebase build registered is the one just registered with its
-// type, so LAST_SENT_PUSH_TOKEN now records it and the legacy copy can go.
-const forgetLegacyFcmTokenIfSame = async (token: string) => {
+// The token just registered with its type is recorded in LAST_SENT_PUSH_TOKEN now, so an
+// older record of the same token, still waiting to be retired, can go. Android: the token
+// an RNFirebase build registered. Either: a token a sign-out could not remove.
+const forgetRetiringTokenIfSame = async (token: string) => {
   try {
     if ((await getItemAsync(LAST_SENT_FCM_TOKEN)) === token) {
       await deleteItemAsync(LAST_SENT_FCM_TOKEN);
@@ -184,15 +310,22 @@ const forgetLegacyFcmTokenIfSame = async (token: string) => {
   } catch (error) {
     console.error("Error clearing the legacy FCM token:", error);
   }
+  await updateTokensToRemove((tokens) => tokens.filter((t) => t !== token));
 };
 
 /**
  * Registers the raw push token, with its type, with the backend. Called when the user
  * is authenticated.
+ *
+ * Only the registration started last records its token. One that a newer registration
+ * or a sign-out overtook is registered all the same, so unless the newer one is for the
+ * same token it goes on PUSH_TOKENS_TO_REMOVE, for the next sync or sign-out to delete.
  */
 export const registerPushToken = createAsyncThunk(
   "device/registerPushToken",
   async (pushToken: PushToken, { dispatch, rejectWithValue }) => {
+    const registration = { token: pushToken.token };
+    latestRegistration = registration;
     try {
       const response = await apiRequest({
         url: tokenUrl(pushToken.token),
@@ -201,9 +334,15 @@ export const registerPushToken = createAsyncThunk(
       });
 
       if (isSuccess(response?.status)) {
+        if (latestRegistration !== registration) {
+          if (latestRegistration?.token !== pushToken.token) {
+            await addTokenToRemove(pushToken.token);
+          }
+          return { data: response?.data, superseded: true };
+        }
         await setItemAsync(LAST_SENT_PUSH_TOKEN, pushToken.token);
-        await forgetLegacyFcmTokenIfSame(pushToken.token);
-        return response?.data;
+        await forgetRetiringTokenIfSame(pushToken.token);
+        return { data: response?.data, superseded: false };
       } else {
         console.warn("Failed to register push token");
         return rejectWithValue("Failed to register push token");
@@ -225,8 +364,9 @@ export const registerPushToken = createAsyncThunk(
 
 /**
  * Brings the backend's record of this device up to date: gets the raw push token,
- * retires a legacy FCM registration once and registers the token if it changed since
- * the last successful registration. Safe to call on every launch and on token rotation.
+ * retires a legacy FCM registration once, retries the removals a sign-out could not
+ * confirm and registers the token if it changed since the last successful registration.
+ * Safe to call on every launch and on token rotation.
  *
  * @param prompt - Whether to ask for notification permission first (sign-in), or only
  *   use what was already granted (token rotation).
@@ -249,7 +389,10 @@ export const syncPushToken = createAsyncThunk(
     // with, so the cleanup waits for a launch that has one.
     if (!current) return;
 
-    await dispatch(cleanupLegacyFcmToken({ currentToken: current.token }));
+    await Promise.all([
+      dispatch(cleanupLegacyFcmToken({ currentToken: current.token })),
+      dispatch(retryPushTokenRemovals({ currentToken: current.token })),
+    ]);
 
     let lastSent: string | null = null;
     try {
@@ -287,7 +430,9 @@ const deviceSlice = createSlice({
       })
       .addCase(registerPushToken.fulfilled, (state, action) => {
         state.isPushingToken = false;
-        state.lastSentPushToken = action.meta.arg.token;
+        if (!action.payload.superseded) {
+          state.lastSentPushToken = action.meta.arg.token;
+        }
       })
       .addCase(registerPushToken.rejected, (state, action) => {
         state.isPushingToken = false;

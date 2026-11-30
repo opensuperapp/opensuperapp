@@ -18,6 +18,7 @@ import {
   clearLastSentPushToken,
   disablePushToken,
   registerPushToken,
+  retryPushTokenRemovals,
   syncPushToken,
 } from "@/context/slices/deviceSlice";
 
@@ -43,6 +44,7 @@ jest.mock("@/constants/Constants", () => ({
   BASE_URL: "https://api.example.com",
   LAST_SENT_PUSH_TOKEN: "last-sent-push-token",
   LAST_SENT_FCM_TOKEN: "last-sent-fcm-token",
+  PUSH_TOKENS_TO_REMOVE: "push-tokens-to-remove",
 }));
 
 // A stand-in secure store: key -> value.
@@ -108,6 +110,18 @@ const serverError = (status = 500) =>
   Object.assign(new Error(`Request failed with status code ${status}`), {
     response: { status },
   });
+
+// A request whose answer the test hands out later.
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+const flush = () => new Promise((r) => setImmediate(r));
+const tokensToRemove = (): string[] =>
+  JSON.parse(mockStore["push-tokens-to-remove"] ?? "[]");
 
 beforeEach(() => {
   mockStore = {};
@@ -197,6 +211,70 @@ describe("registerPushToken", () => {
 
     const keys = mockEnqueueForReconnect.mock.calls.map(([key]) => key);
     expect(new Set(keys).size).toBe(1);
+  });
+
+  describe("overlapping registrations", () => {
+    // A rotation starts a second sync while the first registration is still pending.
+    it("does not let a late answer for an older token replace the newer token's record", async () => {
+      const first = deferred<{ status: number; data: object }>();
+      mockApiRequest
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce({ status: 200, data: {} });
+
+      const older = register(FCM_1);
+      await register(FCM_2);
+      first.resolve({ status: 200, data: {} });
+      const result = await older;
+
+      expect(mockStore["last-sent-push-token"]).toBe(FCM_2.token);
+      expect(result).toEqual({ data: {}, superseded: true });
+      // Registered all the same, so the next sync or sign-out deletes it.
+      expect(tokensToRemove()).toEqual([FCM_1.token]);
+    });
+
+    it("records the newer token when the older answer arrives first", async () => {
+      const second = deferred<{ status: number; data: object }>();
+      mockApiRequest
+        .mockReturnValueOnce(Promise.resolve({ status: 200, data: {} }))
+        .mockReturnValueOnce(second.promise);
+
+      const older = register(FCM_1);
+      const newer = register(FCM_2);
+      await older;
+      second.resolve({ status: 200, data: {} });
+      await newer;
+
+      expect(mockStore["last-sent-push-token"]).toBe(FCM_2.token);
+    });
+
+    it("does not mark a token for removal when the newer registration is for the same token", async () => {
+      const first = deferred<{ status: number; data: object }>();
+      mockApiRequest
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce({ status: 200, data: {} });
+
+      const older = register(FCM_1);
+      await register(FCM_1);
+      first.resolve({ status: 200, data: {} });
+      await older;
+
+      expect(mockStore["last-sent-push-token"]).toBe(FCM_1.token);
+      expect(mockStore["push-tokens-to-remove"]).toBeUndefined();
+    });
+
+    // Recorded after sign-out, it would stop the next user's sign-in from registering it.
+    it("does not record a token whose answer arrives after sign-out started, and marks it for removal", async () => {
+      const pending = deferred<{ status: number; data: object }>();
+      mockApiRequest.mockReturnValueOnce(pending.promise);
+
+      const registration = register(FCM_1);
+      await run(clearLastSentPushToken());
+      pending.resolve({ status: 200, data: {} });
+      await registration;
+
+      expect(mockStore["last-sent-push-token"]).toBeUndefined();
+      expect(tokensToRemove()).toEqual([FCM_1.token]);
+    });
   });
 
   it("does not queue a push the server answered and refused", async () => {
@@ -439,10 +517,75 @@ describe("disablePushToken (sign-out)", () => {
 
     await run(disablePushToken());
 
-    expect(mockApiRequest.mock.calls.map(([c]) => c.url)).toEqual([
-      deleteCall(LEGACY_FCM).url,
-      deleteCall(APNS.token).url,
-    ]);
+    expect(mockApiRequest.mock.calls.map(([c]) => c.url).sort()).toEqual(
+      [deleteCall(LEGACY_FCM).url, deleteCall(APNS.token).url].sort()
+    );
+  });
+
+  // signOut waits only so long before endSession clears the access token the request
+  // needs: a slow legacy DELETE must not hold the current token's DELETE back.
+  it("sends the current token's DELETE without waiting for the legacy one", async () => {
+    mockStore["last-sent-fcm-token"] = LEGACY_FCM;
+    mockStore["last-sent-push-token"] = APNS.token;
+    const legacy = deferred<{ status: number }>();
+    mockApiRequest.mockImplementation(({ url }: { url: string }) =>
+      url === deleteCall(LEGACY_FCM).url
+        ? legacy.promise
+        : Promise.resolve({ status: 200, data: {} })
+    );
+
+    const disabling = run(disablePushToken());
+    await flush();
+
+    expect(mockApiRequest.mock.calls.map(([c]) => c.url)).toContain(
+      deleteCall(APNS.token).url
+    );
+
+    legacy.resolve({ status: 200 });
+    await disabling;
+    expect(mockStore["last-sent-fcm-token"]).toBeUndefined();
+  });
+
+  it.each([
+    ["deletes it", () => mockApiRequest.mockResolvedValue({ status: 200, data: {} })],
+    ["answers 404", () => mockApiRequest.mockResolvedValue({ status: 404 })],
+    ["rejects with 404", () => mockApiRequest.mockRejectedValue(serverError(404))],
+  ])("forgets the token, leaving nothing to retry, when the server %s", async (_, arrange) => {
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    arrange();
+
+    await run(disablePushToken());
+    await run(clearLastSentPushToken());
+
+    expect(mockStore).toEqual({});
+  });
+
+  it.each([
+    ["the server refuses", () => mockApiRequest.mockResolvedValue({ status: 500 })],
+    ["the network is down", () => mockApiRequest.mockRejectedValue(networkError())],
+    ["there is no session", () => mockApiRequest.mockResolvedValue(undefined)],
+  ])("keeps the token for the next sign-in to delete when %s", async (_, arrange) => {
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    arrange();
+
+    await run(disablePushToken());
+    await run(clearLastSentPushToken());
+
+    expect(mockStore["last-sent-push-token"]).toBeUndefined();
+    expect(tokensToRemove()).toEqual([FCM_1.token]);
+  });
+
+  it("retries a token an earlier sign-out could not remove", async () => {
+    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_2.token]);
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+
+    await run(disablePushToken());
+
+    expect(mockApiRequest.mock.calls.map(([c]) => c.url).sort()).toEqual(
+      [deleteCall(FCM_1.token).url, deleteCall(FCM_2.token).url].sort()
+    );
+    expect(mockStore).toEqual({});
   });
 
   it("deletes a legacy token only once when it is the registered token", async () => {
@@ -475,12 +618,108 @@ describe("disablePushToken (sign-out)", () => {
 });
 
 describe("clearLastSentPushToken", () => {
-  it("forgets both the current and the legacy FCM token", async () => {
+  // Still recorded means sign-out could not confirm the backend removed it. Kept as
+  // LAST_SENT_PUSH_TOKEN, the next sign-in would skip registering the same token for
+  // the new user; forgotten, nothing would ever retry the DELETE.
+  it("moves a still-recorded token to the removal list and keeps the legacy token", async () => {
     mockStore["last-sent-fcm-token"] = LEGACY_FCM;
     mockStore["last-sent-push-token"] = FCM_1.token;
+    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_2.token]);
 
     await run(clearLastSentPushToken());
 
+    expect(mockStore["last-sent-push-token"]).toBeUndefined();
+    expect(mockStore["last-sent-fcm-token"]).toBe(LEGACY_FCM);
+    expect(tokensToRemove()).toEqual([FCM_2.token, FCM_1.token]);
+  });
+
+  it("leaves nothing behind when no token is recorded", async () => {
+    await run(clearLastSentPushToken());
+
     expect(mockStore).toEqual({});
+  });
+});
+
+describe("retryPushTokenRemovals", () => {
+  const retry = (currentToken: string = APNS.token) =>
+    run(retryPushTokenRemovals({ currentToken }));
+
+  it("deletes each token and forgets the ones the server removed or does not know", async () => {
+    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_1.token, FCM_2.token, LEGACY_FCM]);
+    mockApiRequest.mockImplementation(({ url }: { url: string }) =>
+      Promise.resolve(
+        url === deleteCall(FCM_1.token).url
+          ? { status: 200, data: {} }
+          : url === deleteCall(FCM_2.token).url
+            ? { status: 404 }
+            : { status: 500 }
+      )
+    );
+
+    await retry();
+
+    expect(mockApiRequest).toHaveBeenCalledTimes(3);
+    expect(tokensToRemove()).toEqual([LEGACY_FCM]);
+  });
+
+  it("keeps every token when the network is down", async () => {
+    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_1.token]);
+    mockApiRequest.mockRejectedValue(networkError());
+
+    await retry();
+
+    expect(tokensToRemove()).toEqual([FCM_1.token]);
+  });
+
+  it("does not delete the token the device registers now", async () => {
+    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_1.token]);
+
+    await retry(FCM_1.token);
+
+    expect(mockApiRequest).not.toHaveBeenCalled();
+    expect(tokensToRemove()).toEqual([FCM_1.token]);
+  });
+
+  it("ignores a malformed list", async () => {
+    mockStore["push-tokens-to-remove"] = "not json";
+
+    await expect(retry()).resolves.not.toThrow();
+    expect(mockApiRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("sign-out that could not remove the token, then the next sign-in", () => {
+  beforeEach(async () => {
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    mockApiRequest.mockResolvedValue({ status: 500 });
+    await run(disablePushToken());
+    await run(clearLastSentPushToken());
+    mockApiRequest.mockReset();
+    mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+  });
+
+  it("deletes the old token and registers the new one", async () => {
+    mockGetDevicePushToken.mockResolvedValue(FCM_2);
+
+    await run(syncPushToken({ prompt: true }));
+
+    expect(mockApiRequest.mock.calls.map(([c]) => [c.method, c.url])).toEqual([
+      ["DELETE", deleteCall(FCM_1.token).url],
+      ["POST", postUrl(FCM_2.token)],
+    ]);
+    expect(mockStore).toEqual({ "last-sent-push-token": FCM_2.token });
+  });
+
+  // Not the new user's registration: the same device token is registered for them,
+  // which takes it off the list.
+  it("registers the same token again rather than taking it as already registered", async () => {
+    mockGetDevicePushToken.mockResolvedValue(FCM_1);
+
+    await run(syncPushToken({ prompt: true }));
+
+    expect(mockApiRequest.mock.calls.map(([c]) => [c.method, c.url])).toEqual([
+      ["POST", postUrl(FCM_1.token)],
+    ]);
+    expect(mockStore).toEqual({ "last-sent-push-token": FCM_1.token });
   });
 });

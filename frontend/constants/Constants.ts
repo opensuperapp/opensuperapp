@@ -150,6 +150,9 @@ export const LAST_SENT_PUSH_TOKEN = "last_sent_device_push_token";
 // Legacy: the FCM token RNFirebase-messaging builds registered without a type. Read
 // once to retire it (deleted on iOS, re-registered with its type on Android).
 export const LAST_SENT_FCM_TOKEN = "last_sent_fcm_token";
+// Push tokens a sign-out could not confirm the backend removed (a JSON array): the next
+// sign-in deletes them again, or drops one the device registers again.
+export const PUSH_TOKENS_TO_REMOVE = "push_tokens_to_remove";
 export const ACCESS_TOKEN = "secure_access_token";
 export const REFRESH_TOKEN = "secure_refresh_token";
 export const ID_TOKEN = "secure_id_token";
