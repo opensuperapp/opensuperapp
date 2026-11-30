@@ -87,11 +87,14 @@ export const useNotificationNavigation = () => {
   const [pendingTap, setPendingTap] = useState<Tap | null>(null);
   const [hasWaitedForApps, setHasWaitedForApps] = useState(false);
   const handled = useRef(new Set<string>());
+  // Whether expo-notifications delivered a tap, which outranks a legacy one.
+  const hasExpoTap = useRef(false);
 
   useEffect(() => {
     let isMounted = true;
     const queue = (response: Notifications.NotificationResponse | null) => {
       const tap = response ? toTap(response) : null;
+      if (isMounted && tap) hasExpoTap.current = true;
       if (isMounted && tap && !handled.current.has(tap.key)) {
         setHasWaitedForApps(false);
         setPendingTap(tap);
@@ -108,11 +111,14 @@ export const useNotificationNavigation = () => {
       );
 
     // A tap stored by a pre-expo-notifications (notifee) build before this update.
+    // It is dropped when a current tap arrived first: it would open Notifications
+    // over the micro app that tap opened.
     AsyncStorage.getItem(PENDING_NOTIFICATION_NAVIGATION)
       .then(async (pending) => {
         if (!pending) return;
         await AsyncStorage.removeItem(PENDING_NOTIFICATION_NAVIGATION);
-        if (isMounted) setPendingTap({ key: `legacy:${pending}`, target: null });
+        if (isMounted && !hasExpoTap.current)
+          setPendingTap({ key: `legacy:${pending}`, target: null });
       })
       .catch((error) =>
         console.error("Error reading pending notification navigation:", error)

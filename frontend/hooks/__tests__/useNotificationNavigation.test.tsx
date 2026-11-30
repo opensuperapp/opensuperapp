@@ -458,6 +458,23 @@ describe("useNotificationNavigation", () => {
       expect(mockRouter.push.mock.calls).toEqual(OPEN_EVENTS(undefined));
     });
 
+    // After the update, a launch can find both a current tap and one the notifee
+    // build stored; the stale one must not open Notifications over the micro app.
+    it("cold: drops a stored legacy navigation when a current tap opens a micro app", async () => {
+      mockApps = [installed()];
+      mockLaunchResponse = androidMicroAppTap("m-1", { microAppId: APP_ID });
+      await AsyncStorage.setItem(
+        PENDING_NOTIFICATION_NAVIGATION,
+        JSON.stringify({ screen: "/(tabs)/apps/notifications" }),
+      );
+
+      await render();
+
+      expect(mockRouter.push.mock.calls).toEqual(OPEN_EVENTS(undefined));
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+      await expect(AsyncStorage.getItem(PENDING_NOTIFICATION_NAVIGATION)).resolves.toBeNull();
+    });
+
     it("cold: opens the app once when both sources deliver the launching tap", async () => {
       mockApps = [installed()];
       mockLaunchResponse = androidMicroAppTap("m-1", { microAppId: APP_ID });
