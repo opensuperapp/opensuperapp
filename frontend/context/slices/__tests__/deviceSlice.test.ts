@@ -35,6 +35,7 @@ jest.mock("@reduxjs/toolkit", () => ({
     (dispatch: unknown) =>
       payloadCreator(arg, {
         dispatch,
+        getState: () => mockState,
         rejectWithValue: (value: unknown) => ({ rejected: value }),
       }),
   createSlice: () => ({ actions: {}, reducer: () => ({}) }),
@@ -46,6 +47,11 @@ jest.mock("@/constants/Constants", () => ({
   LAST_SENT_FCM_TOKEN: "last-sent-fcm-token",
   PUSH_TOKENS_TO_REMOVE: "push-tokens-to-remove",
 }));
+
+// The signed-in user, whom the backend deletes a token for only if it is theirs.
+const USER_A = "user-a";
+const USER_B = "user-b";
+let mockState: { auth: { userId: string | null } } = { auth: { userId: USER_A } };
 
 // A stand-in secure store: key -> value.
 let mockStore: Record<string, string> = {};
@@ -120,11 +126,28 @@ const deferred = <T>() => {
   return { promise, resolve };
 };
 const flush = () => new Promise((r) => setImmediate(r));
-const tokensToRemove = (): string[] =>
+type Entry = { token: string; userId: string | null; attempts: number };
+const entries = (): Entry[] =>
   JSON.parse(mockStore["push-tokens-to-remove"] ?? "[]");
+// The tokens waiting to be deleted, all of them the signed-in user's.
+const tokensToRemove = (): string[] => {
+  const list = entries();
+  expect(list.every((e) => e.userId === USER_A)).toBe(true);
+  return list.map((e) => e.token);
+};
+const storeTokensToRemove = (...tokens: (string | Partial<Entry>)[]) => {
+  mockStore["push-tokens-to-remove"] = JSON.stringify(
+    tokens.map((t) =>
+      typeof t === "string"
+        ? { token: t, userId: USER_A, attempts: 0 }
+        : { userId: USER_A, attempts: 0, ...t }
+    )
+  );
+};
 
 beforeEach(() => {
   mockStore = {};
+  mockState = { auth: { userId: USER_A } };
   mockApiRequest.mockReset();
   mockEnqueueForReconnect.mockReset();
   mockGetDevicePushToken.mockReset();
@@ -274,6 +297,115 @@ describe("registerPushToken", () => {
 
       expect(mockStore["last-sent-push-token"]).toBeUndefined();
       expect(tokensToRemove()).toEqual([FCM_1.token]);
+    });
+
+    // The backend can hold both, and only the record says which tokens to delete.
+    it("marks the token it replaces for removal", async () => {
+      mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+
+      await register(FCM_1);
+      await register(FCM_2);
+
+      expect(mockStore["last-sent-push-token"]).toBe(FCM_2.token);
+      expect(tokensToRemove()).toEqual([FCM_1.token]);
+    });
+
+    it("deletes a replaced token and the current one at the next sign-out and sign-in", async () => {
+      mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+      await register(FCM_1);
+      await register(FCM_2);
+
+      mockApiRequest.mockReset();
+      mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+      await run(disablePushToken());
+      await run(clearLastSentPushToken());
+
+      expect(mockApiRequest.mock.calls.map(([c]) => c.url).sort()).toEqual(
+        [deleteCall(FCM_1.token).url, deleteCall(FCM_2.token).url].sort()
+      );
+      expect(mockStore).toEqual({});
+    });
+
+    // An older registration that passed its check, then waited on storage while a
+    // newer one completed, must not write over it: the record step runs alone.
+    it("does not let an older registration paused mid-record write over a newer one", async () => {
+      mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+      const write = deferred<void>();
+      const { setItemAsync } = jest.requireMock("expo-secure-store");
+      (setItemAsync as jest.Mock).mockImplementationOnce(
+        async (key: string, value: string) => {
+          await write.promise;
+          mockStore[key] = value;
+        }
+      );
+      const finished: string[] = [];
+
+      const older = register(FCM_1).then((r) => {
+        finished.push(FCM_1.token);
+        return r;
+      });
+      await flush();
+      const newer = register(FCM_2).then((r) => {
+        finished.push(FCM_2.token);
+        return r;
+      });
+      await flush();
+      write.resolve();
+      const [olderResult, newerResult] = await Promise.all([older, newer]);
+
+      expect(mockStore["last-sent-push-token"]).toBe(FCM_2.token);
+      expect(tokensToRemove()).toEqual([FCM_1.token]);
+      // The reducer applies them in this order, so it ends on the newer token.
+      expect(finished).toEqual([FCM_1.token, FCM_2.token]);
+      expect(newerResult).toEqual({ data: {}, superseded: false });
+      expect(olderResult).toEqual({ data: {}, superseded: false });
+    });
+
+    it("does not let a registration paused mid-record write after sign-out cleared the record", async () => {
+      mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+      const write = deferred<void>();
+      const { setItemAsync } = jest.requireMock("expo-secure-store");
+      (setItemAsync as jest.Mock).mockImplementationOnce(
+        async (key: string, value: string) => {
+          await write.promise;
+          mockStore[key] = value;
+        }
+      );
+
+      const registration = register(FCM_1);
+      await flush();
+      const signOut = run(clearLastSentPushToken());
+      await flush();
+      write.resolve();
+      await Promise.all([registration, signOut]);
+
+      expect(mockStore["last-sent-push-token"]).toBeUndefined();
+      expect(tokensToRemove()).toEqual([FCM_1.token]);
+    });
+
+    // The owner is the user who registered it, even when sign-out cleared it meanwhile.
+    it("marks a token answered after sign-out as the registering user's", async () => {
+      const pending = deferred<{ status: number; data: object }>();
+      mockApiRequest.mockReturnValueOnce(pending.promise);
+
+      const registration = register(FCM_1);
+      await run(clearLastSentPushToken());
+      mockState = { auth: { userId: null } };
+      pending.resolve({ status: 200, data: {} });
+      await registration;
+
+      expect(entries()).toEqual([{ token: FCM_1.token, userId: USER_A, attempts: 0 }]);
+    });
+
+    it("rejects without queueing a retry when the token cannot be recorded", async () => {
+      mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+      const { setItemAsync } = jest.requireMock("expo-secure-store");
+      (setItemAsync as jest.Mock).mockRejectedValueOnce(new Error("keychain"));
+
+      const result = await register(FCM_1);
+
+      expect(result).toEqual({ rejected: "Failed to record push token" });
+      expect(mockEnqueueForReconnect).not.toHaveBeenCalled();
     });
   });
 
@@ -576,7 +708,7 @@ describe("disablePushToken (sign-out)", () => {
   });
 
   it("retries a token an earlier sign-out could not remove", async () => {
-    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_2.token]);
+    storeTokensToRemove(FCM_2.token);
     mockStore["last-sent-push-token"] = FCM_1.token;
     mockApiRequest.mockResolvedValue({ status: 200, data: {} });
 
@@ -621,16 +753,91 @@ describe("clearLastSentPushToken", () => {
   // Still recorded means sign-out could not confirm the backend removed it. Kept as
   // LAST_SENT_PUSH_TOKEN, the next sign-in would skip registering the same token for
   // the new user; forgotten, nothing would ever retry the DELETE.
-  it("moves a still-recorded token to the removal list and keeps the legacy token", async () => {
+  it("moves the still-recorded tokens, legacy included, to the removal list as the user's", async () => {
     mockStore["last-sent-fcm-token"] = LEGACY_FCM;
     mockStore["last-sent-push-token"] = FCM_1.token;
-    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_2.token]);
+    storeTokensToRemove(FCM_2.token);
 
     await run(clearLastSentPushToken());
 
     expect(mockStore["last-sent-push-token"]).toBeUndefined();
-    expect(mockStore["last-sent-fcm-token"]).toBe(LEGACY_FCM);
-    expect(tokensToRemove()).toEqual([FCM_2.token, FCM_1.token]);
+    expect(mockStore["last-sent-fcm-token"]).toBeUndefined();
+    expect(tokensToRemove()).toEqual([FCM_2.token, FCM_1.token, LEGACY_FCM]);
+  });
+
+  it("lists a token once when the legacy token is the recorded one", async () => {
+    mockStore["last-sent-fcm-token"] = FCM_1.token;
+    mockStore["last-sent-push-token"] = FCM_1.token;
+
+    await run(clearLastSentPushToken());
+
+    expect(tokensToRemove()).toEqual([FCM_1.token]);
+  });
+
+  // Deleting the records without the list holding them would lose the only way to
+  // retry their removal.
+  it("keeps the records when the removal list cannot be written", async () => {
+    mockStore["last-sent-fcm-token"] = LEGACY_FCM;
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    const { setItemAsync } = jest.requireMock("expo-secure-store");
+    (setItemAsync as jest.Mock).mockRejectedValueOnce(new Error("keychain"));
+
+    await run(clearLastSentPushToken());
+
+    expect(mockStore).toEqual({
+      "last-sent-push-token": FCM_1.token,
+      "last-sent-fcm-token": LEGACY_FCM,
+    });
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  // Each read-modify-write runs alone: two at once used to both read the same list,
+  // and the second write dropped the first token.
+  it("keeps both tokens when a late registration lists one while sign-out lists another", async () => {
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    const pending = deferred<{ status: number; data: object }>();
+    mockApiRequest.mockReturnValueOnce(pending.promise);
+    // Sign-out's read of the list waits, so the registration's update comes in between.
+    const { getItemAsync } = jest.requireMock("expo-secure-store");
+    const read = (getItemAsync as jest.Mock).getMockImplementation();
+    const gate = deferred<void>();
+    let held = false;
+    (getItemAsync as jest.Mock).mockImplementation(async (key: string) => {
+      const value = mockStore[key] ?? null;
+      if (key === "push-tokens-to-remove" && !held) {
+        held = true;
+        await gate.promise;
+      }
+      return value;
+    });
+
+    try {
+      const registration = register(FCM_2);
+      await flush();
+      const signOut = run(clearLastSentPushToken());
+      await flush();
+      pending.resolve({ status: 200, data: {} });
+      await flush();
+      gate.resolve();
+      await Promise.all([registration, signOut]);
+    } finally {
+      (getItemAsync as jest.Mock).mockImplementation(read);
+    }
+
+    expect(held).toBe(true);
+    expect(tokensToRemove().sort()).toEqual([FCM_1.token, FCM_2.token].sort());
+  });
+
+  it("keeps at most the 10 latest tokens", async () => {
+    storeTokensToRemove(...Array.from({ length: 10 }, (_, i) => `test-token:${i}`));
+    mockStore["last-sent-push-token"] = FCM_1.token;
+
+    await run(clearLastSentPushToken());
+
+    const list = tokensToRemove();
+    expect(list).toHaveLength(10);
+    expect(list[0]).toBe("test-token:1");
+    expect(list[9]).toBe(FCM_1.token);
   });
 
   it("leaves nothing behind when no token is recorded", async () => {
@@ -645,7 +852,7 @@ describe("retryPushTokenRemovals", () => {
     run(retryPushTokenRemovals({ currentToken }));
 
   it("deletes each token and forgets the ones the server removed or does not know", async () => {
-    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_1.token, FCM_2.token, LEGACY_FCM]);
+    storeTokensToRemove(FCM_1.token, FCM_2.token, LEGACY_FCM);
     mockApiRequest.mockImplementation(({ url }: { url: string }) =>
       Promise.resolve(
         url === deleteCall(FCM_1.token).url
@@ -663,7 +870,7 @@ describe("retryPushTokenRemovals", () => {
   });
 
   it("keeps every token when the network is down", async () => {
-    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_1.token]);
+    storeTokensToRemove(FCM_1.token);
     mockApiRequest.mockRejectedValue(networkError());
 
     await retry();
@@ -672,12 +879,58 @@ describe("retryPushTokenRemovals", () => {
   });
 
   it("does not delete the token the device registers now", async () => {
-    mockStore["push-tokens-to-remove"] = JSON.stringify([FCM_1.token]);
+    storeTokensToRemove(FCM_1.token);
 
     await retry(FCM_1.token);
 
     expect(mockApiRequest).not.toHaveBeenCalled();
     expect(tokensToRemove()).toEqual([FCM_1.token]);
+  });
+
+  // The backend deletes a token only for the user it belongs to, and answers 500 to
+  // anyone else: another user's token waits for that user.
+  it("deletes only the signed-in user's tokens", async () => {
+    storeTokensToRemove({ token: FCM_1.token, userId: USER_B }, FCM_2.token);
+    mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+
+    await retry();
+
+    expect(mockApiRequest.mock.calls).toEqual([[deleteCall(FCM_2.token)]]);
+    expect(entries()).toEqual([{ token: FCM_1.token, userId: USER_B, attempts: 0 }]);
+
+    mockState = { auth: { userId: USER_B } };
+    await retry();
+
+    expect(mockApiRequest).toHaveBeenLastCalledWith(deleteCall(FCM_1.token));
+    expect(mockStore["push-tokens-to-remove"]).toBeUndefined();
+  });
+
+  it("retries nothing when no one is signed in", async () => {
+    storeTokensToRemove(FCM_1.token);
+    mockState = { auth: { userId: null } };
+
+    await retry();
+
+    expect(mockApiRequest).not.toHaveBeenCalled();
+  });
+
+  // The backend also answers 500 for a token it no longer holds (a DELETE that timed
+  // out on the device but went through), so a refusal cannot be retried forever.
+  it("drops a token after three refusals, not counting requests that never arrived", async () => {
+    storeTokensToRemove(FCM_1.token);
+    mockApiRequest
+      .mockResolvedValueOnce({ status: 500 })
+      .mockRejectedValueOnce(networkError())
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(serverError(500));
+
+    for (let i = 0; i < 4; i++) await retry();
+    expect(entries()).toEqual([{ token: FCM_1.token, userId: USER_A, attempts: 2 }]);
+
+    mockApiRequest.mockResolvedValueOnce({ status: 500 });
+    await retry();
+
+    expect(mockStore["push-tokens-to-remove"]).toBeUndefined();
   });
 
   it("ignores a malformed list", async () => {
@@ -688,7 +941,7 @@ describe("retryPushTokenRemovals", () => {
   });
 });
 
-describe("sign-out that could not remove the token, then the next sign-in", () => {
+describe("sign-out that could not remove the token, then the same user signs in", () => {
   beforeEach(async () => {
     mockStore["last-sent-push-token"] = FCM_1.token;
     mockApiRequest.mockResolvedValue({ status: 500 });
@@ -721,5 +974,43 @@ describe("sign-out that could not remove the token, then the next sign-in", () =
       ["POST", postUrl(FCM_1.token)],
     ]);
     expect(mockStore).toEqual({ "last-sent-push-token": FCM_1.token });
+  });
+});
+
+
+describe("sign-out that could not remove the token, then another user signs in", () => {
+  beforeEach(async () => {
+    mockStore["last-sent-push-token"] = FCM_1.token;
+    mockApiRequest.mockResolvedValue({ status: 500 });
+    await run(disablePushToken());
+    await run(clearLastSentPushToken());
+    mockApiRequest.mockReset();
+    mockApiRequest.mockResolvedValue({ status: 200, data: {} });
+    mockState = { auth: { userId: USER_B } };
+  });
+
+  // Their session cannot delete user A's token (the backend would answer 500 every
+  // time), so it waits for user A.
+  it("does not try to delete the first user's token", async () => {
+    mockGetDevicePushToken.mockResolvedValue(FCM_2);
+
+    await run(syncPushToken({ prompt: true }));
+
+    expect(mockApiRequest.mock.calls.map(([c]) => [c.method, c.url])).toEqual([
+      ["POST", postUrl(FCM_2.token)],
+    ]);
+    expect(entries()).toEqual([{ token: FCM_1.token, userId: USER_A, attempts: 0 }]);
+  });
+
+  it("registers the same device token for them, keeping the first user's record", async () => {
+    mockGetDevicePushToken.mockResolvedValue(FCM_1);
+
+    await run(syncPushToken({ prompt: true }));
+
+    expect(mockApiRequest.mock.calls.map(([c]) => [c.method, c.url])).toEqual([
+      ["POST", postUrl(FCM_1.token)],
+    ]);
+    expect(mockStore["last-sent-push-token"]).toBe(FCM_1.token);
+    expect(entries()).toEqual([{ token: FCM_1.token, userId: USER_A, attempts: 0 }]);
   });
 });
