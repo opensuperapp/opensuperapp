@@ -145,4 +145,17 @@ describe("clearNotifications", () => {
     expect(mocked.dismissAllNotificationsAsync).toHaveBeenCalled();
     expect(await getLocalNotifications()).toEqual([]);
   });
+
+  it("forgets the list even when the OS fails to clear notifications", async () => {
+    await scheduleSessionNotifications(session("fired"));
+    await reconcileTriggeredNotifications();
+    mocked.cancelAllScheduledNotificationsAsync.mockRejectedValueOnce(new Error("os"));
+    mocked.dismissAllNotificationsAsync.mockRejectedValueOnce(new Error("os"));
+    jest.spyOn(console, "error").mockImplementation(() => {});
+
+    await clearNotifications();
+
+    expect(await getLocalNotifications()).toEqual([]);
+    expect(await AsyncStorage.getAllKeys()).toEqual([]);
+  });
 });

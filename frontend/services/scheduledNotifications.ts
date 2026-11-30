@@ -84,10 +84,18 @@ export const scheduleSessionNotifications = async (
 
 // Clear notifications and local storage on logout
 export const clearNotifications = async () => {
-  try {
-    await Notifications.cancelAllScheduledNotificationsAsync();
-    await Notifications.dismissAllNotificationsAsync();
+  // A failure in the OS must not leave this user's list behind for the next one.
+  const results = await Promise.allSettled([
+    Notifications.cancelAllScheduledNotificationsAsync(),
+    Notifications.dismissAllNotificationsAsync(),
+  ]);
+  for (const result of results) {
+    if (result.status === "rejected") {
+      console.error("Error clearing notifications:", result.reason);
+    }
+  }
 
+  try {
     const scheduledIdsJson = await AsyncStorage.getItem(SCHEDULED_IDS_KEY);
     const scheduledIds: string[] = scheduledIdsJson
       ? JSON.parse(scheduledIdsJson)
@@ -103,7 +111,7 @@ export const clearNotifications = async () => {
       ...scheduledDataKeys,
     ]);
   } catch (error) {
-    console.error("Error clearing notifications:", error);
+    console.error("Error clearing notification storage:", error);
   }
 };
 
