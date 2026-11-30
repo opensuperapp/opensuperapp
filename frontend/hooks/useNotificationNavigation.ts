@@ -128,8 +128,10 @@ export const useNotificationNavigation = () => {
   const needsSession = namesMicroApp && !isSessionKnown;
   const needsApps =
     namesMicroApp && isSignedIn && apps.length === 0 && !hasWaitedForApps;
+  const pendingTapKey = pendingTap?.key;
 
-  // Bounded wait for the apps list; started only once navigation may happen.
+  // Bounded wait for the apps list; started only once navigation may happen, and
+  // again for each new tap so a tap that replaces another gets its full wait.
   useEffect(() => {
     if (!isStartupRouteSettled || !needsApps) return;
     const timer = setTimeout(() => {
@@ -139,7 +141,7 @@ export const useNotificationNavigation = () => {
       setHasWaitedForApps(true);
     }, APPS_LIST_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [isStartupRouteSettled, needsApps]);
+  }, [isStartupRouteSettled, needsApps, pendingTapKey]);
 
   useEffect(() => {
     if (!isStartupRouteSettled || !pendingTap || needsSession || needsApps)

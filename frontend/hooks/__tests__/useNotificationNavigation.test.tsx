@@ -438,6 +438,26 @@ describe("useNotificationNavigation", () => {
       expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(`${APPS_LIST_WAIT_MS} ms`));
     });
 
+    // The wait belongs to the tap: one that replaces a waiting tap gets its own.
+    it("restarts the wait for the apps list when a new tap replaces the pending one", async () => {
+      jest.useFakeTimers();
+      await render();
+
+      await deliver(androidMicroAppTap("m-1", { microAppId: APP_ID }));
+      await act(async () => {
+        jest.advanceTimersByTime(APPS_LIST_WAIT_MS - 100);
+      });
+      await deliver(androidMicroAppTap("m-2", { microAppId: APP_ID }));
+      await act(async () => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(mockRouter.push).not.toHaveBeenCalled();
+
+      await setApps([installed()]);
+
+      expect(mockRouter.push.mock.calls).toEqual(OPEN_EVENTS(undefined));
+    });
+
     it("cold: opens the app once when both sources deliver the launching tap", async () => {
       mockApps = [installed()];
       mockLaunchResponse = androidMicroAppTap("m-1", { microAppId: APP_ID });
