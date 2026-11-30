@@ -22,12 +22,7 @@ import {
   ScheduledNotificationData,
   ScheduledNotificationIdentifiable,
 } from "@/types/microApp.types";
-import notifee, {
-  AndroidCategory,
-  AndroidImportance,
-  TimestampTrigger,
-  TriggerType,
-} from "@notifee/react-native";
+import * as Notifications from "expo-notifications";
 
 const SCHEDULED_LOCAL_NOTIFICATIONS_KEY = "scheduled_local_notifications";
 const SCHEDULED_IDS_KEY = "scheduled_notification_ids";
@@ -51,31 +46,21 @@ export const scheduleSessionNotifications = async (
     const now = new Date();
     const triggerTime = new Date(data.time);
     if (triggerTime.getTime() > now.getTime()) {
-      const trigger: TimestampTrigger = {
-        type: TriggerType.TIMESTAMP,
-        timestamp: triggerTime.getTime(),
-      };
-
-      await notifee.createTriggerNotification(
-        {
+      await Notifications.scheduleNotificationAsync({
+        identifier: data.id,
+        content: {
           title: data.title,
           body: data.body,
-          id: data.id,
           data: { screen: "/(tabs)/apps/notifications" },
-          android: {
-            channelId: NOTIFICATION_CHANNEL_ID,
-            smallIcon: "ic_notification",
-            color: ANDROID_NOTIFICATION_SMALL_ICON_ACCENT_COLOR,
-            importance: AndroidImportance.HIGH,
-            sound: "default",
-            category: AndroidCategory.ALARM,
-            pressAction: {
-              id: "default",
-            },
-          },
+          sound: "default",
+          color: ANDROID_NOTIFICATION_SMALL_ICON_ACCENT_COLOR,
         },
-        trigger
-      );
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: triggerTime.getTime(),
+          channelId: NOTIFICATION_CHANNEL_ID,
+        },
+      });
 
       const existingIdsJson = await AsyncStorage.getItem(SCHEDULED_IDS_KEY);
       const existingIds: string[] = existingIdsJson
@@ -99,9 +84,18 @@ export const scheduleSessionNotifications = async (
 
 // Clear notifications and local storage on logout
 export const clearNotifications = async () => {
-  try {
-    await notifee.cancelAllNotifications();
+  // A failure in the OS must not leave this user's list behind for the next one.
+  const results = await Promise.allSettled([
+    Notifications.cancelAllScheduledNotificationsAsync(),
+    Notifications.dismissAllNotificationsAsync(),
+  ]);
+  for (const result of results) {
+    if (result.status === "rejected") {
+      console.error("Error clearing notifications:", result.reason);
+    }
+  }
 
+  try {
     const scheduledIdsJson = await AsyncStorage.getItem(SCHEDULED_IDS_KEY);
     const scheduledIds: string[] = scheduledIdsJson
       ? JSON.parse(scheduledIdsJson)
@@ -117,7 +111,7 @@ export const clearNotifications = async () => {
       ...scheduledDataKeys,
     ]);
   } catch (error) {
-    console.error("Error clearing notifications:", error);
+    console.error("Error clearing notification storage:", error);
   }
 };
 
@@ -125,7 +119,7 @@ export const cancelLocalNotification = async (
   data: ScheduledNotificationIdentifiable
 ) => {
   try {
-    await notifee.cancelTriggerNotification(data.id);
+    await Notifications.cancelScheduledNotificationAsync(data.id);
 
     const existingIdsJson = await AsyncStorage.getItem(CANCELLED_IDS_KEY);
     const existingIds: string[] = existingIdsJson
@@ -202,10 +196,8 @@ export const clearLocalNotifications = async () => {
 
 export const reconcileTriggeredNotifications = async () => {
   try {
-    const triggerNotifications = await notifee.getTriggerNotifications();
-    const pendingIds = new Set(
-      triggerNotifications.map((n) => n.notification.id)
-    );
+    const pending = await Notifications.getAllScheduledNotificationsAsync();
+    const pendingIds = new Set(pending.map((request) => request.identifier));
 
     const scheduledIdsJson = await AsyncStorage.getItem(SCHEDULED_IDS_KEY);
     const scheduledIds: string[] = scheduledIdsJson

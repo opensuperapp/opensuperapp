@@ -26,7 +26,7 @@ import {
 } from "@/context/slices/authSlice";
 import {
   clearDeviceState,
-  clearLastSentFcmToken,
+  clearLastSentPushToken,
 } from "@/context/slices/deviceSlice";
 import { persistor } from "@/context/store";
 import { clearNotifications } from "@/services/scheduledNotifications";
@@ -102,9 +102,11 @@ export const endSession = createAsyncThunk<
       ["clearing notifications", clearNotifications],
       // Left behind, it would explain the next session's expiry as a lost rotation.
       ["clearing the interrupted-refresh marker", clearInterruptedRefresh],
+      // A push token sign-out could not confirm it removed is kept apart, for its owner's
+      // next sign-in to delete again, without that sign-in taking it as its own registration.
       [
-        "clearing the last sent FCM token",
-        () => dispatch(clearLastSentFcmToken()),
+        "clearing the last sent push token",
+        () => dispatch(clearLastSentPushToken()),
       ],
     ];
     for (const [name, step] of clearingSteps) {
