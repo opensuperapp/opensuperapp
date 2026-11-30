@@ -30,8 +30,9 @@ export const promptForExactAlarmOnce = async (): Promise<void> => {
   try {
     if (await AsyncStorage.getItem(ALARM_PERMISSION_PROMPTED_KEY)) return;
     if (!canScheduleExactAlarms()) {
-      await AsyncStorage.setItem(ALARM_PERMISSION_PROMPTED_KEY, "true");
       openExactAlarmSettings();
+      // Only once the screen opened, so a failed attempt is retried next time.
+      await AsyncStorage.setItem(ALARM_PERMISSION_PROMPTED_KEY, "true");
     }
   } catch (error) {
     console.error("Error prompting for the exact-alarm permission:", error);

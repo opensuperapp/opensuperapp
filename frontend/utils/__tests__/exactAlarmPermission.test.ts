@@ -89,4 +89,16 @@ describe("promptForExactAlarmOnce", () => {
 
     await expect(promptForExactAlarmOnce()).resolves.toBeUndefined();
   });
+
+  it("asks again next time if the settings screen couldn't be opened", async () => {
+    openSettings.mockImplementationOnce(() => {
+      throw new Error("no activity");
+    });
+    jest.spyOn(console, "error").mockImplementation(() => {});
+
+    await promptForExactAlarmOnce();
+    await promptForExactAlarmOnce();
+
+    expect(openSettings).toHaveBeenCalledTimes(2);
+  });
 });
