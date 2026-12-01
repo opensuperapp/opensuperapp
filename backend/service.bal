@@ -488,14 +488,15 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
 
     # Adds a new device token.
     #
-    # Newer app builds send the token, its type and (for APNs) its environment in the body. Older
-    # builds only send the `fcmToken` query param, which is stored as an FCM token.
+    # Newer app builds send the token and its type in the body. Older builds only send the
+    # `fcmToken` query param, which is stored as an FCM token. An APNs `environment` in the body is
+    # accepted but not stored: each deployment sends through a single APNs environment.
     #
     # + ctx - Request context
     # + fcmToken - The FCM token to be stored, used when no body is sent
     # + payload - Device token with its type, takes precedence over `fcmToken`
-    # + return - `http:Ok` on success with a confirmation message, `http:BadRequest` if the token or its
-    # environment is missing, or `http:InternalServerError` if the operation fails
+    # + return - `http:Ok` on success with a confirmation message, `http:BadRequest` if the token is
+    # missing, or `http:InternalServerError` if the operation fails
     resource function post users/fcm\-tokens(http:RequestContext ctx, string? fcmToken = (),
             @http:Payload database:PushTokenRequest? payload = ())
         returns http:Ok|http:BadRequest|http:InternalServerError {
@@ -517,20 +518,10 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
         }
 
         database:PushTokenType tokenType = payload is database:PushTokenRequest ? payload.tokenType : "fcm";
-        database:ApnsEnvironment? apnsEnvironment = ();
-        if payload is database:PushTokenRequest && tokenType == "apns" {
-            apnsEnvironment = payload.environment;
-            if apnsEnvironment is () {
-                return <http:BadRequest>{
-                    body: {message: "'environment' is required when 'tokenType' is 'apns'"}
-                };
-            }
-        }
 
         log:printDebug("Adding device token...", userId = userInfo.userId, tokenType = tokenType,
-                apnsEnvironment = apnsEnvironment, fcmToken = token);
-        database:ExecutionSuccessResult|error result =
-            database:addFcmToken(userInfo.userId, token, tokenType, apnsEnvironment);
+                fcmToken = token);
+        database:ExecutionSuccessResult|error result = database:addFcmToken(userInfo.userId, token, tokenType);
         if result is error {
             string customError = "Error occurred while adding FCM token";
             log:printError(customError, result);

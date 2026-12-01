@@ -198,12 +198,10 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
 # + uuid - The user UUID
 # + fcmToken - The device token to be stored
 # + tokenType - Push provider the token belongs to
-# + apnsEnvironment - APNs environment of the token, nil for FCM tokens
 # + return - `ExecutionSuccessResult` if the insertion succeeds, or `error` if it fails
-public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType tokenType,
-        ApnsEnvironment? apnsEnvironment) returns ExecutionSuccessResult|error {
-    sql:ExecutionResult result = check databaseClient->execute(
-        addFcmTokenQuery(uuid, fcmToken, tokenType, apnsEnvironment));
+public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType tokenType)
+        returns ExecutionSuccessResult|error {
+    sql:ExecutionResult result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken, tokenType));
     if result.affectedRowCount == 0 {
         return error("Failed to add FCM token.");
     }

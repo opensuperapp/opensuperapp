@@ -179,8 +179,7 @@ public isolated function getFcmTokensQuery(string[] uuids, int startIndex, int i
     sql:queryConcat(`
         SELECT
             t.fcm_token,
-            t.token_type,
-            t.apns_environment
+            t.token_type
         FROM
             device_token t
         INNER JOIN
@@ -213,26 +212,22 @@ public isolated function countFcmTokensQuery(string[] uuids) returns sql:Paramet
 # + uuid - The user UUID used to fetch the corresponding `user_id` from `user_config`
 # + fcmToken - The device token to be inserted or updated
 # + tokenType - Push provider the token belongs to
-# + apnsEnvironment - APNs environment of the token, nil for FCM tokens
 # + return - Generated query to insert the token into `device_token` table
-public isolated function addFcmTokenQuery(string uuid, string fcmToken, PushTokenType tokenType,
-        ApnsEnvironment? apnsEnvironment) returns sql:ParameterizedQuery => `
+public isolated function addFcmTokenQuery(string uuid, string fcmToken, PushTokenType tokenType)
+    returns sql:ParameterizedQuery => `
     INSERT INTO device_token (
         user_id,
         fcm_token,
         token_type,
-        apns_environment,
         created_at
     ) VALUES (
         (SELECT id FROM user_config WHERE uuid = ${uuid} AND config_key = ${DEFAULT_CONFIG_KEY}),
         ${fcmToken},
         ${tokenType},
-        ${apnsEnvironment},
         CURRENT_TIMESTAMP
     )
     ON DUPLICATE KEY UPDATE
         token_type = VALUES(token_type),
-        apns_environment = VALUES(apns_environment),
         created_at = CURRENT_TIMESTAMP
 `;
 

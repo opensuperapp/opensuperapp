@@ -142,9 +142,6 @@ public type FcmTokenCount record {|
 # Push provider a device token belongs to.
 public type PushTokenType "fcm"|"apns";
 
-# APNs host a device token is valid for.
-public type ApnsEnvironment "development"|"production";
-
 # Record representing a device token row associated with a user.
 public type FcmToken record {|
     # Device token, either an FCM registration token or an APNs device token
@@ -154,9 +151,6 @@ public type FcmToken record {|
     # ENUM column onto a singleton union, so `toPushToken` narrows it
     @sql:Column {name: "token_type"}
     string tokenType;
-    # APNs environment of the token, nil for FCM tokens
-    @sql:Column {name: "apns_environment"}
-    string? apnsEnvironment;
 |};
 
 # Request body for registering a device token.
@@ -165,8 +159,9 @@ public type PushTokenRequest record {|
     string token;
     # Push provider the token belongs to
     PushTokenType tokenType;
-    # APNs environment of the token. Required for `apns`, ignored for `fcm`
-    ApnsEnvironment environment?;
+    # APNs environment the app reports. Accepted so current builds are not rejected, but not stored:
+    # each deployment sends through one APNs environment (production goes through TestFlight)
+    string environment?;
 |};
 
 # Device token along with the provider needed to deliver to it.
@@ -175,8 +170,6 @@ public type PushToken record {|
     string token;
     # Push provider the token belongs to
     PushTokenType tokenType;
-    # APNs environment of the token, present only for `apns` tokens
-    ApnsEnvironment environment?;
 |};
 
 # Response type for paginated FCM tokens.

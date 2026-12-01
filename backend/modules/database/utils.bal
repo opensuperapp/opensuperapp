@@ -52,14 +52,6 @@ isolated function generateTargetUsersFilter(string userId) returns sql:Parameter
 # Maps a `device_token` row to the token shape returned to push consumers.
 #
 # + row - Token row read from the database
-# + return - The token with its type, and its environment when it is an APNs token
-isolated function toPushToken(FcmToken row) returns PushToken {
-    if row.tokenType != "apns" {
-        return {token: row.fcmToken, tokenType: "fcm"};
-    }
-    string? environment = row.apnsEnvironment;
-    if environment is ApnsEnvironment {
-        return {token: row.fcmToken, tokenType: "apns", environment};
-    }
-    return {token: row.fcmToken, tokenType: "apns"};
-}
+# + return - The token with its type
+isolated function toPushToken(FcmToken row) returns PushToken =>
+    {token: row.fcmToken, tokenType: row.tokenType == "apns" ? "apns" : "fcm"};
