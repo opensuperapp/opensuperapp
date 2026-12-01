@@ -179,7 +179,7 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
         select tokenRecord;
 
     string[] fcmTokens = from FcmToken row in rows
-        where row.tokenType == "fcm"
+        where row.tokenType != "apns"
         select row.fcmToken;
     PushToken[] pushTokens = from FcmToken row in rows
         select toPushToken(row);
@@ -195,17 +195,34 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
 
 # Inserts or updates a device token in the `device_token` table for the given UUID.
 #
+# Registering an APNs token also deletes the user's untyped tokens, in the same transaction. An
+# untyped token was registered by an app build older than token types, and on iOS it is an FCM
+# token: left in place, the device would get every push twice, once through FCM and once through
+# APNs. The user's other devices still on such a build lose their token too, until their app is
+# updated and registers again.
+#
 # + uuid - The user UUID
 # + fcmToken - The device token to be stored
-# + tokenType - Push provider the token belongs to
+# + tokenType - Push provider the token belongs to, or `()` for an app build that does not send one
 # + return - `ExecutionSuccessResult` if the insertion succeeds, or `error` if it fails
-public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType tokenType)
+public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType? tokenType)
         returns ExecutionSuccessResult|error {
-    sql:ExecutionResult result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken, tokenType));
+    sql:ExecutionResult result;
+    transaction {
+        result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken, tokenType));
+        if tokenType == "apns" {
+            sql:ExecutionResult deleted = check databaseClient->execute(deleteUntypedTokensQuery(uuid));
+            if deleted.affectedRowCount > 0 {
+                log:printInfo("Deleted untyped device tokens on APNs registration", userId = uuid,
+                        deleted = deleted.affectedRowCount);
+            }
+        }
+        check commit;
+    }
+
     if result.affectedRowCount == 0 {
         return error("Failed to add FCM token.");
     }
-
     return result.cloneWithType(ExecutionSuccessResult);
 }
 

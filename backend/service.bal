@@ -489,7 +489,8 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
     # Adds a new device token.
     #
     # Newer app builds send the token and its type in the body. Older builds only send the
-    # `fcmToken` query param, which is stored as an FCM token. An APNs `environment` in the body is
+    # `fcmToken` query param, which is stored untyped and sent through FCM. Registering an APNs
+    # token deletes the user's untyped tokens, so an upgraded iPhone does not get every push twice. An APNs `environment` in the body is
     # accepted but not stored: each deployment sends through a single APNs environment.
     #
     # + ctx - Request context
@@ -517,7 +518,9 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
             };
         }
 
-        database:PushTokenType tokenType = payload is database:PushTokenRequest ? payload.tokenType : "fcm";
+        // Older builds send no type. Their token is stored untyped, which marks it as one an APNs
+        // registration of the same user replaces.
+        database:PushTokenType? tokenType = payload is database:PushTokenRequest ? payload.tokenType : ();
 
         log:printDebug("Adding device token...", userId = userInfo.userId, tokenType = tokenType,
                 fcmToken = token);

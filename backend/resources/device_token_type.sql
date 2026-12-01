@@ -22,12 +22,13 @@
 -- builds all go through TestFlight and use production APNs).
 --
 -- Before running this, check the live schema with `SHOW CREATE TABLE device_token;` on
--- production. The statement below assumes the staging layout (id, user_id, fcm_token,
--- created_at with UNIQUE KEY uq_device_token (user_id, fcm_token)) and places the new
--- column after `fcm_token`.
+-- production. The statement below places the new column after `fcm_token`.
 --
--- Existing rows default to `fcm`. iOS rows registered before this change were stored as `fcm`
--- too; they are corrected the next time the app registers, since the upsert overwrites the type.
+-- The column is nullable and existing rows are left NULL: do not backfill it. NULL marks a token
+-- an app build older than token types registered. On Android that is the FCM token the upgraded
+-- app registers again, which then gets its type. On iOS it is an FCM token the upgraded app
+-- replaces with an APNs token, so registering an APNs token deletes that user's NULL rows;
+-- otherwise the iPhone would get every push twice. The push service sends NULL rows through FCM.
 ALTER TABLE device_token
-    -- Provider the token belongs to
-    ADD COLUMN token_type ENUM('fcm', 'apns') NOT NULL DEFAULT 'fcm' AFTER fcm_token;
+    -- Provider the token belongs to; NULL for a token registered before token types
+    ADD COLUMN token_type ENUM('fcm', 'apns') NULL DEFAULT NULL AFTER fcm_token;

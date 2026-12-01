@@ -148,9 +148,10 @@ public type FcmToken record {|
     @sql:Column {name: "fcm_token"}
     string fcmToken;
     # Push provider the token belongs to. Read as a string: the SQL connector cannot map an
-    # ENUM column onto a singleton union, so `toPushToken` narrows it
+    # ENUM column onto a singleton union, so `toPushToken` narrows it. `()` (NULL) marks an FCM
+    # token from an app build older than token types
     @sql:Column {name: "token_type"}
-    string tokenType;
+    string? tokenType;
 |};
 
 # Request body for registering a device token.
