@@ -210,6 +210,10 @@ public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType
     sql:ExecutionResult result;
     transaction {
         result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken, tokenType));
+        // Checked before the commit, so a failed APNs registration keeps the untyped tokens.
+        if result.affectedRowCount == 0 {
+            fail error("Failed to add FCM token.");
+        }
         if tokenType == "apns" {
             sql:ExecutionResult deleted = check databaseClient->execute(deleteUntypedTokensQuery(uuid));
             if deleted.affectedRowCount > 0 {
@@ -218,10 +222,6 @@ public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType
             }
         }
         check commit;
-    }
-
-    if result.affectedRowCount == 0 {
-        return error("Failed to add FCM token.");
     }
     return result.cloneWithType(ExecutionSuccessResult);
 }

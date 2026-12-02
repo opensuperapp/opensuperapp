@@ -511,8 +511,9 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
             };
         }
 
-        string? token = payload is database:PushTokenRequest ? payload.token : fcmToken;
-        if token is () || token.trim() == "" {
+        string? rawToken = payload is database:PushTokenRequest ? payload.token : fcmToken;
+        string? token = rawToken is () ? () : rawToken.trim();
+        if token is () || token == "" {
             return <http:BadRequest>{
                 body: {message: "A device token is required, either as the 'token' body field or the 'fcmToken' query param"}
             };
@@ -522,8 +523,7 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
         // registration of the same user replaces.
         database:PushTokenType? tokenType = payload is database:PushTokenRequest ? payload.tokenType : ();
 
-        log:printDebug("Adding device token...", userId = userInfo.userId, tokenType = tokenType,
-                fcmToken = token);
+        log:printDebug("Adding device token...", userId = userInfo.userId, tokenType = tokenType);
         database:ExecutionSuccessResult|error result = database:addFcmToken(userInfo.userId, token, tokenType);
         if result is error {
             string customError = "Error occurred while adding FCM token";
