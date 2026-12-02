@@ -16,7 +16,7 @@ backend/
 ├── constants.bal # Common constants
 ├── types.bal # Types for root level
 ├── config.toml.local # Sample config file
-├── resources/ # Hand-applied DDL for tables this service owns
+├── resources/migrations/ # Numbered, hand-applied database migrations
 ├── modules
 │   ├── database/ # Database access module
 │   ├── authorization/ # Authorization module
@@ -82,7 +82,22 @@ after that action has actually succeeded. There is no endpoint for writing them,
 post arbitrary rows into is not an audit log. Nothing updates or deletes rows either.
 
 New features should reuse this table through `database:addAuditLog` instead of adding their own.
-The DDL lives in `resources/audit_log.sql`, this project has no migration tool so tables are created
-by hand.
+The DDL lives in `resources/migrations/001_audit_log.sql`.
+
+## Database migrations
+
+Schema changes live in `resources/migrations/` as numbered SQL scripts. There is no migration tool:
+each script is run by hand, in number order.
+
+- `000_baseline.sql` is the schema as of 2026-12-02. A new database starts from it.
+- Every later change is a new file named `NNN_short_description.sql`, the next unused number.
+  If two open PRs pick the same number, the one that merges second renumbers its file.
+- A merged migration is never edited. Fix it with a new migration.
+- Every migration ends by recording itself: `INSERT INTO schema_version (version) VALUES (N);`
+- A PR that adds a migration says in its description to run it on each environment before
+  deploying the backend that depends on it.
+
+To see which migrations a database is missing, compare `SELECT MAX(version) FROM schema_version;`
+with the highest file number here.
 
 ---
