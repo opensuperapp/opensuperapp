@@ -139,18 +139,47 @@ public type FcmTokenCount record {|
     int count;
 |};
 
-# Record representing an FCM token for a device associated with a user.
+# Push provider a device token belongs to.
+public type PushTokenType "fcm"|"apns";
+
+# Record representing a device token row associated with a user.
 public type FcmToken record {|
-    # FCM token for the device
+    # Device token, either an FCM registration token or an APNs device token
     @sql:Column {name: "fcm_token"}
     string fcmToken;
+    # Push provider the token belongs to. Read as a string: the SQL connector cannot map an
+    # ENUM column onto a singleton union, so `toPushToken` narrows it. `()` (NULL) marks an FCM
+    # token from an app build older than token types
+    @sql:Column {name: "token_type"}
+    string? tokenType;
+|};
+
+# Request body for registering a device token.
+public type PushTokenRequest record {|
+    # Device token, either an FCM registration token or an APNs device token
+    string token;
+    # Push provider the token belongs to
+    PushTokenType tokenType;
+    # APNs environment the app reports. Accepted so current builds are not rejected, but not stored:
+    # each deployment sends through one APNs environment (production goes through TestFlight)
+    string environment?;
+|};
+
+# Device token along with the provider needed to deliver to it.
+public type PushToken record {|
+    # Device token, either an FCM registration token or an APNs device token
+    string token;
+    # Push provider the token belongs to
+    PushTokenType tokenType;
 |};
 
 # Response type for paginated FCM tokens.
 public type FcmTokenResponse record {|
-    # Array of FCM tokens
+    # FCM tokens in the page. APNs tokens are left out so FCM-only consumers never receive them
     string[] fcmTokens;
-    # Total FCM Token count
+    # Every token in the page, FCM and APNs, with its type
+    PushToken[] pushTokens;
+    # Total token count across all types
     int totalResults;
     # Start index of response 
     int startIndex;

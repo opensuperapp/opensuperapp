@@ -146,7 +146,11 @@ public isolated function updateUserConfigs(string uuid, UserConfig userConfig)
     return result.cloneWithType(ExecutionSuccessResult);
 }
 
-# Get FCM tokens for a list of UUIDs with pagination.
+# Get device tokens for a list of UUIDs with pagination.
+#
+# Pagination and `totalResults` cover every token row, FCM and APNs alike, so `pushTokens` can be
+# paged through on its own. `fcmTokens` is the FCM subset of the same page and may hold fewer
+# entries than `itemsPerPage`.
 #
 # + uuids - Array of user UUIDs to retrieve tokens for
 # + startIndex - Start index for pagination
@@ -158,6 +162,7 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
     if countRecord.count == 0 {
         return {
             fcmTokens: [],
+            pushTokens: [],
             totalResults: 0,
             startIndex,
             itemsPerPage: 0
@@ -169,29 +174,55 @@ public isolated function getFcmTokens(string[] uuids, int startIndex, int itemsP
     }
 
     stream<FcmToken, sql:Error?> tokenStream = databaseClient->query(getFcmTokensQuery(uuids, startIndex, itemsPerPage));
-    string[] tokens = check from FcmToken tokenRecord in tokenStream
+    FcmToken[] rows = check from FcmToken tokenRecord in tokenStream
         where tokenRecord.fcmToken != ""
-        select tokenRecord.fcmToken;
+        select tokenRecord;
+
+    string[] fcmTokens = from FcmToken row in rows
+        where row.tokenType != "apns"
+        select row.fcmToken;
+    PushToken[] pushTokens = from FcmToken row in rows
+        select toPushToken(row);
 
     return {
-        fcmTokens: tokens,
+        fcmTokens,
+        pushTokens,
         totalResults: countRecord.count,
         startIndex,
         itemsPerPage: countRecord.count > itemsPerPage ? itemsPerPage : countRecord.count
     };
 }
 
-# Inserts an FCM token into the `device_token` table for the given UUID.
+# Inserts or updates a device token in the `device_token` table for the given UUID.
+#
+# Registering an APNs token also deletes the user's untyped tokens, in the same transaction. An
+# untyped token was registered by an app build older than token types, and on iOS it is an FCM
+# token: left in place, the device would get every push twice, once through FCM and once through
+# APNs. The user's other devices still on such a build lose their token too, until their app is
+# updated and registers again.
 #
 # + uuid - The user UUID
-# + fcmToken - The FCM token to be stored
+# + fcmToken - The device token to be stored
+# + tokenType - Push provider the token belongs to, or `()` for an app build that does not send one
 # + return - `ExecutionSuccessResult` if the insertion succeeds, or `error` if it fails
-public isolated function addFcmToken(string uuid, string fcmToken) returns ExecutionSuccessResult|error {
-    sql:ExecutionResult result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken));
-    if result.affectedRowCount == 0 {
-        return error("Failed to add FCM token.");
+public isolated function addFcmToken(string uuid, string fcmToken, PushTokenType? tokenType)
+        returns ExecutionSuccessResult|error {
+    sql:ExecutionResult result;
+    transaction {
+        result = check databaseClient->execute(addFcmTokenQuery(uuid, fcmToken, tokenType));
+        // Checked before the commit, so a failed APNs registration keeps the untyped tokens.
+        if result.affectedRowCount == 0 {
+            fail error("Failed to add FCM token.");
+        }
+        if tokenType == "apns" {
+            sql:ExecutionResult deleted = check databaseClient->execute(deleteUntypedTokensQuery(uuid));
+            if deleted.affectedRowCount > 0 {
+                log:printInfo("Deleted untyped device tokens on APNs registration", userId = uuid,
+                        deleted = deleted.affectedRowCount);
+            }
+        }
+        check commit;
     }
-
     return result.cloneWithType(ExecutionSuccessResult);
 }
 

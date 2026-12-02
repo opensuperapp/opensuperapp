@@ -164,7 +164,12 @@ isolated function updateUserConfigsQuery(string uuid, string configKey, string c
             active = ${isActive}
 `;
 
-# Query to get FCM tokens for a given UUID.
+# Query to get device tokens for a given list of UUIDs.
+#
+# Rows are ordered by `token_type` (NULL first, then enum order puts `fcm` before `apns`) and then
+# by `id`, so pagination is stable and every page holding FCM tokens comes before the APNs-only
+# pages. An untyped token (NULL) is an FCM token from an app build older than token types. A
+# consumer that stops at the first page with no FCM tokens therefore never misses one.
 #
 # + uuids - Array of user UUIDs to retrieve tokens for
 # + startIndex - Start index for pagination
@@ -174,13 +179,17 @@ public isolated function getFcmTokensQuery(string[] uuids, int startIndex, int i
     returns sql:ParameterizedQuery =>
     sql:queryConcat(`
         SELECT
-            t.fcm_token
+            t.fcm_token,
+            t.token_type
         FROM
             device_token t
         INNER JOIN
             user_config uc ON t.user_id = uc.id
         WHERE
-            uc.uuid IN (`, sql:arrayFlattenQuery(uuids), `) LIMIT ${itemsPerPage} OFFSET ${startIndex}
+            uc.uuid IN (`, sql:arrayFlattenQuery(uuids), `)
+        ORDER BY
+            t.token_type, t.id
+        LIMIT ${itemsPerPage} OFFSET ${startIndex}
     `);
 
 # Query to count FCM tokens for a given list of UUIDs.
@@ -202,20 +211,38 @@ public isolated function countFcmTokensQuery(string[] uuids) returns sql:Paramet
 # Query to insert or update an FCM token using UUID.
 #
 # + uuid - The user UUID used to fetch the corresponding `user_id` from `user_config`
-# + fcmToken - The FCM token to be inserted or updated
-# + return - Generated query to insert the FCM token into `device_token` table
-public isolated function addFcmTokenQuery(string uuid, string fcmToken) returns sql:ParameterizedQuery => `
+# + fcmToken - The device token to be inserted or updated
+# + tokenType - Push provider the token belongs to, or `()` for an app build that does not send one.
+# An untyped registration never clears a type the token already has
+# + return - Generated query to insert the token into `device_token` table
+public isolated function addFcmTokenQuery(string uuid, string fcmToken, PushTokenType? tokenType)
+    returns sql:ParameterizedQuery => `
     INSERT INTO device_token (
         user_id,
         fcm_token,
+        token_type,
         created_at
     ) VALUES (
         (SELECT id FROM user_config WHERE uuid = ${uuid} AND config_key = ${DEFAULT_CONFIG_KEY}),
         ${fcmToken},
+        ${tokenType},
         CURRENT_TIMESTAMP
     )
     ON DUPLICATE KEY UPDATE
+        token_type = COALESCE(VALUES(token_type), token_type),
         created_at = CURRENT_TIMESTAMP
+`;
+
+# Query to delete every untyped token of a user: the FCM tokens their devices registered from
+# app builds older than token types.
+#
+# + uuid - The user UUID used to fetch the corresponding `user_id` from `user_config`
+# + return - Generated query to remove the user's untyped tokens from the `device_token` table
+public isolated function deleteUntypedTokensQuery(string uuid) returns sql:ParameterizedQuery => `
+    DELETE FROM device_token
+    WHERE
+        token_type IS NULL
+        AND user_id = (SELECT id FROM user_config WHERE uuid = ${uuid} AND config_key = ${DEFAULT_CONFIG_KEY})
 `;
 
 # Query to delete an FCM token owned by a specific user.

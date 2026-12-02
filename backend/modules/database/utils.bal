@@ -48,3 +48,10 @@ isolated function generateTargetRolesFilters(string[] groups) returns sql:Parame
 isolated function generateTargetUsersFilter(string userId) returns sql:ParameterizedQuery {
     return `FIND_IN_SET(${userId}, target_users) > 0`;
 }
+
+# Maps a `device_token` row to the token shape returned to push consumers.
+#
+# + row - Token row read from the database
+# + return - The token with its type
+isolated function toPushToken(FcmToken row) returns PushToken =>
+    {token: row.fcmToken, tokenType: row.tokenType == "apns" ? "apns" : "fcm"};
