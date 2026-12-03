@@ -1,0 +1,248 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+import ActionButton from "@/components/ActionButton";
+import { soraFamily, type ThemeColors } from "@/constants/brand";
+import type { RootState } from "@/context/store";
+import { useBrandTheme } from "@/hooks/useBrandTheme";
+import { useNotificationAction } from "@/hooks/useNotificationAction";
+import type {
+  Notification,
+  NotificationAction,
+} from "@/hooks/useNotifications";
+import { openMicroApp } from "@/utils/openMicroApp";
+import { router } from "expo-router";
+import { Alert, StyleSheet, Text, View } from "react-native";
+import { useSelector } from "react-redux";
+
+/** Server action types this build knows how to show; others are hidden. */
+export const KNOWN_SERVER_ACTION_TYPES = ["sre-acknowledge"] as const;
+
+/** How one action's button reads, derived from the backend's state for it. */
+export interface ActionView {
+  /** idle and failed can be tapped; the rest are disabled. */
+  phase: "idle" | "pending" | "done" | "failed" | "expired";
+  label: string;
+  disabled: boolean;
+  busy: boolean;
+  /** Shown under the buttons. */
+  errorText?: string;
+}
+
+export const FAILED_FALLBACK_MESSAGE = "The action didn't go through. Try again.";
+
+/** Whether this build can show the action at all (known kind and type, usable target). */
+export const isActionSupported = (action: NotificationAction): boolean => {
+  if (action.kind === "server") {
+    return (KNOWN_SERVER_ACTION_TYPES as readonly string[]).includes(
+      action.type ?? ""
+    );
+  }
+  if (action.kind === "route") {
+    const appId = action.target?.microAppId;
+    return typeof appId === "string" && appId.trim() !== "";
+  }
+  return false;
+};
+
+const isPast = (timestamp: string | null | undefined, now: number) => {
+  if (!timestamp) return false;
+  const time = Date.parse(timestamp);
+  return !Number.isNaN(time) && time <= now;
+};
+
+const doneLabel = (action: NotificationAction): string => {
+  if (action.type !== "sre-acknowledge") return "Done";
+  const by = action.state?.result?.acknowledgedBy;
+  return typeof by === "string" && by.trim()
+    ? `Acknowledged by ${by}`
+    : "Acknowledged";
+};
+
+/**
+ * The button for an action, from the backend's state alone (a tap in flight shows as
+ * pending until the refetch brings the verdict). `localError` is an attempt that got
+ * no verdict (offline, 5xx); it only shows while the backend still allows a retry.
+ */
+export const getActionView = (
+  action: NotificationAction,
+  {
+    inFlight = false,
+    localError,
+    now = Date.now(),
+  }: { inFlight?: boolean; localError?: string; now?: number } = {}
+): ActionView => {
+  const status = action.state?.status ?? null;
+  if (inFlight || status === "pending") {
+    return { phase: "pending", label: action.label, disabled: true, busy: true };
+  }
+  if (status === "done") {
+    return { phase: "done", label: doneLabel(action), disabled: true, busy: false };
+  }
+  if (status === "expired" || (status === null && isPast(action.expiresAt, now))) {
+    return { phase: "expired", label: "Expired", disabled: true, busy: false };
+  }
+  if (status === "failed") {
+    const serverError = action.state?.result?.error;
+    return {
+      phase: "failed",
+      label: action.label,
+      disabled: false,
+      busy: false,
+      errorText:
+        localError ??
+        (typeof serverError === "string" && serverError.trim()
+          ? serverError
+          : FAILED_FALLBACK_MESSAGE),
+    };
+  }
+  return {
+    phase: "idle",
+    label: action.label,
+    disabled: false,
+    busy: false,
+    errorText: localError,
+  };
+};
+
+const toLaunchData = (value: unknown): string | undefined => {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return undefined;
+  return JSON.stringify(value);
+};
+
+/** testID of an action's button; `-error` suffixed for its error text. */
+export const actionTestID = (notificationId: number, actionId: string) =>
+  `notification-action-${notificationId}-${actionId}`;
+
+interface Props {
+  notification: Pick<Notification, "id" | "actions">;
+}
+
+/**
+ * A notification's action buttons. Server actions POST through useNotificationAction
+ * and show what the refetched list says; route actions open their micro app the way
+ * a notification tap does. Actions of an unknown kind or type are not shown.
+ */
+export function NotificationActions({ notification }: Props) {
+  const { colors } = useBrandTheme();
+  const styles = createStyles(colors);
+  const apps = useSelector((state: RootState) => state.apps.apps);
+  const { perform, inFlightActionId, error } = useNotificationAction(
+    notification.id
+  );
+
+  const actions = (notification.actions ?? []).filter(isActionSupported);
+  if (actions.length === 0) return null;
+
+  const openRoute = (action: NotificationAction) => {
+    const appId = action.target!.microAppId;
+    const opened = openMicroApp({
+      router,
+      apps,
+      appId,
+      launchData: toLaunchData(action.target?.launchData),
+      dismissAll: true,
+    });
+    if (!opened) {
+      Alert.alert(
+        "App not available",
+        "Install this app from the Store to open it."
+      );
+    }
+  };
+
+  const now = Date.now();
+  const views = actions.map((action) => ({
+    action,
+    view:
+      action.kind === "route"
+        ? ({
+            phase: "idle",
+            label: action.label,
+            disabled: false,
+            busy: false,
+          } satisfies ActionView)
+        : getActionView(action, {
+            inFlight: inFlightActionId === action.id,
+            localError:
+              error?.actionId === action.id ? error.message : undefined,
+            now,
+          }),
+  }));
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.buttons}>
+        {views.map(({ action, view }) => {
+          const muted = view.phase === "done" || view.phase === "expired";
+          return (
+            <ActionButton
+              key={action.id}
+              testID={actionTestID(notification.id, action.id)}
+              label={view.label}
+              accessibilityLabel={view.label}
+              accessibilityHint={
+                view.phase === "failed"
+                  ? "The last attempt failed. Double tap to try again."
+                  : view.phase === "pending"
+                    ? "In progress."
+                    : undefined
+              }
+              textColor={muted ? colors.text2 : undefined}
+              disabled={view.disabled || inFlightActionId !== null}
+              downloading={view.busy}
+              fixedSize
+              onPress={() =>
+                action.kind === "route" ? openRoute(action) : perform(action.id)
+              }
+            />
+          );
+        })}
+      </View>
+      {views
+        .filter(({ view }) => view.errorText)
+        .map(({ action, view }) => (
+          <Text
+            key={action.id}
+            testID={`${actionTestID(notification.id, action.id)}-error`}
+            accessibilityRole="alert"
+            style={styles.error}
+          >
+            {view.errorText}
+          </Text>
+        ))}
+    </View>
+  );
+}
+
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    container: {
+      marginTop: 8,
+      gap: 6,
+    },
+    buttons: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 8,
+    },
+    error: {
+      fontFamily: soraFamily[400],
+      fontSize: 13,
+      lineHeight: 18,
+      color: colors.error,
+    },
+  });

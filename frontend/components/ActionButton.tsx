@@ -25,6 +25,12 @@ interface ActionButtonProps {
   backgroundColor?: string;
   downloading?: boolean;
   fixedSize?: boolean;
+  /** Greys the pill out and ignores taps. */
+  disabled?: boolean;
+  testID?: string;
+  /** Defaults to the label. */
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
 }
 
 // iOS "tinted" button: the label colour at low opacity. Labels are #RRGGBB tokens.
@@ -38,6 +44,10 @@ const ActionButton: React.FC<ActionButtonProps> = ({
   backgroundColor,
   downloading = false,
   fixedSize = false,
+  disabled = false,
+  testID,
+  accessibilityLabel,
+  accessibilityHint,
 }) => {
   const { colors } = useBrandTheme();
   const tint = textColor ?? colors.cobalt;
@@ -48,9 +58,16 @@ const ActionButton: React.FC<ActionButtonProps> = ({
         styles.button,
         fixedSize && styles.fixedSize,
         { backgroundColor: backgroundColor ?? `${tint}${TINT_ALPHA}` },
+        disabled && styles.disabled,
       ]}
       onPress={onPress}
+      disabled={disabled}
       activeOpacity={0.6}
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ disabled, busy: downloading }}
     >
       {downloading ? (
         <ActivityIndicator size="small" color={tint} />
@@ -58,6 +75,11 @@ const ActionButton: React.FC<ActionButtonProps> = ({
         <Text
           style={[styles.buttonText, { color: tint }]}
           allowFontScaling={false}
+          numberOfLines={1}
+          // A long label (e.g. "Acknowledged by <email>") shrinks to stay whole in the
+          // fixed-height pill; it is cut short only past that.
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}
         >
           {label}
         </Text>
@@ -85,5 +107,8 @@ const styles = StyleSheet.create({
   // A Get pill keeps its width while the spinner replaces the label.
   fixedSize: {
     minWidth: 84,
+  },
+  disabled: {
+    opacity: 0.6,
   },
 });

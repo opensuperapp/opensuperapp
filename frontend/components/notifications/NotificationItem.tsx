@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 import BrandIcon from "@/components/brand/BrandIcon";
+import { NotificationActions } from "@/components/notifications/NotificationActions";
 import { radius, soraFamily, type ThemeColors } from "@/constants/brand";
 import { useBrandTheme } from "@/hooks/useBrandTheme";
 import { Notification } from "@/hooks/useNotifications";
@@ -23,14 +24,23 @@ import { StyleSheet, Text, View } from "react-native";
 interface Props {
   item: Notification;
   isNew: boolean;
+  /** Briefly true for the notification a tapped push named. */
+  isHighlighted?: boolean;
 }
 
-export function NotificationItem({ item, isNew }: Props) {
+export function NotificationItem({ item, isNew, isHighlighted = false }: Props) {
   const { colors } = useBrandTheme();
   const styles = createStyles(colors);
 
   return (
-    <View style={[styles.container, isNew && styles.containerNew]}>
+    <View
+      testID={`notification-${item.id}`}
+      style={[
+        styles.container,
+        isNew && styles.containerNew,
+        isHighlighted && styles.containerHighlighted,
+      ]}
+    >
       <View style={styles.iconContainer}>
         <BrandIcon name="bell" size={20} color={colors.text} />
       </View>
@@ -44,6 +54,9 @@ export function NotificationItem({ item, isNew }: Props) {
         <Text style={[styles.date, isNew && styles.newDate]}>
           {formatNotificationDate(item.createdAt)}
         </Text>
+        {item.actions && item.actions.length > 0 && (
+          <NotificationActions notification={item} />
+        )}
       </View>
     </View>
   );
@@ -63,6 +76,11 @@ const createStyles = (colors: ThemeColors) =>
     },
     containerNew: {
       borderColor: colors.line2,
+    },
+    // cobalt is a #RRGGBB token: "1A" is ~10% alpha.
+    containerHighlighted: {
+      borderColor: colors.cobalt,
+      backgroundColor: `${colors.cobalt}1A`,
     },
     iconContainer: {
       backgroundColor: colors.card2,

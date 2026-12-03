@@ -84,3 +84,25 @@ export const getMicroAppTarget = (
   }
   return { microAppId };
 };
+
+/**
+ * The server notification a tapped push stands for: `notificationId`, the string of
+ * its push_notification id (a number is accepted too). Used to scroll to and
+ * highlight it on the Notifications screen.
+ * @returns null when the push names none, or names something that is not a
+ *   positive integer id.
+ */
+export const getNotificationId = (
+  response: Notifications.NotificationResponse
+): number | null => {
+  const { notificationId } = readNotificationData(response);
+  const text =
+    typeof notificationId === "number"
+      ? String(notificationId)
+      : typeof notificationId === "string"
+        ? notificationId.trim()
+        : "";
+  if (!/^[1-9]\d*$/.test(text)) return null;
+  const id = Number(text);
+  return Number.isSafeInteger(id) ? id : null;
+};
