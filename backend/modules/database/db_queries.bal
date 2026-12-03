@@ -314,6 +314,7 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
                 id,
                 title,
                 message,
+                actions,
                 created_by,
                 created_at
             FROM
@@ -331,6 +332,7 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
             id,
             title,
             message,
+            actions,
             created_by,
             created_at
         FROM
@@ -342,6 +344,155 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
         LIMIT ${itemsPerPage} OFFSET ${startIndex}
     `);
 }
+
+# Query to get a notification by ID, only if the user is one of its recipients.
+#
+# + notificationId - ID of the notification
+# + groups - Array of user groups to match against target_roles
+# + userId - User UUID to match against target_users
+# + return - Generated query to retrieve the notification
+public isolated function getRecipientNotificationQuery(int notificationId, string[] groups, string userId)
+    returns sql:ParameterizedQuery {
+
+    sql:ParameterizedQuery recipientFilter = generateTargetUsersFilter(userId);
+    if groups.length() > 0 {
+        recipientFilter = sql:queryConcat(generateTargetRolesFilters(groups), ` OR `, recipientFilter);
+    }
+    return sql:queryConcat(`
+        SELECT
+            id,
+            title,
+            message,
+            actions,
+            created_by,
+            created_at
+        FROM
+            push_notification
+        WHERE
+            id = ${notificationId} AND (`, recipientFilter, `)
+    `);
+}
+
+# Query to get the action states of a set of notifications.
+#
+# + notificationIds - IDs of the notifications, must not be empty
+# + return - Generated query to retrieve the states
+isolated function getActionStatesQuery(int[] notificationIds) returns sql:ParameterizedQuery =>
+    sql:queryConcat(`
+        SELECT
+            notification_id,
+            action_id,
+            status,
+            acted_by,
+            UNIX_TIMESTAMP(acted_at) AS acted_at_epoch,
+            result
+        FROM
+            push_notification_action_state
+        WHERE
+            notification_id IN (`, sql:arrayFlattenQuery(notificationIds), `)
+    `);
+
+# Query to get the state of one action.
+#
+# + notificationId - ID of the notification
+# + actionId - ID of the action
+# + return - Generated query to retrieve the state
+isolated function getActionStateQuery(int notificationId, string actionId) returns sql:ParameterizedQuery => `
+    SELECT
+        notification_id,
+        action_id,
+        status,
+        acted_by,
+        UNIX_TIMESTAMP(acted_at) AS acted_at_epoch,
+        result
+    FROM
+        push_notification_action_state
+    WHERE
+        notification_id = ${notificationId} AND action_id = ${actionId}
+`;
+
+# Query to insert the first state of an action. Fails with a duplicate key error if a state exists.
+#
+# + notificationId - ID of the notification
+# + actionId - ID of the action
+# + status - Status to record
+# + actedBy - UUID of the user acting
+# + return - Generated query to insert the state
+isolated function insertActionStateQuery(int notificationId, string actionId, string status, string actedBy)
+    returns sql:ParameterizedQuery => `
+    INSERT INTO push_notification_action_state (
+        notification_id,
+        action_id,
+        status,
+        acted_by
+    )
+    VALUES (
+        ${notificationId},
+        ${actionId},
+        ${status},
+        ${actedBy}
+    )
+`;
+
+# Query to take over a failed action state for a retry. Matches no row unless it is still failed,
+# so of two concurrent retries only one updates it.
+#
+# + notificationId - ID of the notification
+# + actionId - ID of the action
+# + status - Status to move to
+# + actedBy - UUID of the user acting
+# + return - Generated query to update the state
+isolated function reclaimFailedActionStateQuery(int notificationId, string actionId, string status,
+        string actedBy) returns sql:ParameterizedQuery => `
+    UPDATE push_notification_action_state
+    SET
+        status = ${status},
+        acted_by = ${actedBy},
+        acted_at = CURRENT_TIMESTAMP,
+        result = NULL
+    WHERE
+        notification_id = ${notificationId} AND action_id = ${actionId} AND status = 'failed'
+`;
+
+# Query to take over a pending action state that has not been updated for `staleSeconds`. Matches
+# no row unless it is still pending and stale, so of two concurrent reclaimers only one updates it.
+#
+# + notificationId - ID of the notification
+# + actionId - ID of the action
+# + status - Status to move to
+# + actedBy - UUID of the user acting
+# + staleSeconds - How long the pending state must be untouched
+# + return - Generated query to update the state
+isolated function reclaimStalePendingActionStateQuery(int notificationId, string actionId, string status,
+        string actedBy, int staleSeconds) returns sql:ParameterizedQuery => `
+    UPDATE push_notification_action_state
+    SET
+        status = ${status},
+        acted_by = ${actedBy},
+        acted_at = CURRENT_TIMESTAMP,
+        updated_at = CURRENT_TIMESTAMP,
+        result = NULL
+    WHERE
+        notification_id = ${notificationId} AND action_id = ${actionId} AND status = 'pending'
+        AND updated_at < NOW() - INTERVAL ${staleSeconds} SECOND
+`;
+
+# Query to record a handler outcome on a pending action state.
+#
+# + notificationId - ID of the notification
+# + actionId - ID of the action
+# + status - Final status
+# + result - Handler output, serialized JSON
+# + return - Generated query to update the state
+isolated function completeActionStateQuery(int notificationId, string actionId, string status, string result)
+    returns sql:ParameterizedQuery => `
+    UPDATE push_notification_action_state
+    SET
+        status = ${status},
+        result = ${result}
+    WHERE
+        notification_id = ${notificationId} AND action_id = ${actionId} AND status = 'pending'
+`;
 
 # Query to append an entry to the audit log.
 #

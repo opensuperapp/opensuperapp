@@ -177,3 +177,32 @@ isolated function recordWalletPassAudit(authorization:CustomJwtPayload userInfo,
                 userId = userInfo.userId, action = action);
     }
 }
+
+# Records an attempt to perform a notification action in the audit log.
+#
+# Every attempt is recorded, including refused ones, so the log shows who tried to act on what.
+# Like `recordWalletPassAudit`, callers dispatch this with `start` and a failed insert is only
+# logged.
+#
+# + userInfo - Claims of the caller, extracted from the access token by the JWT interceptor
+# + notificationId - ID of the notification
+# + actionId - ID of the action
+# + outcome - Resulting action status, or why the attempt was refused
+isolated function recordNotificationActionAudit(authorization:CustomJwtPayload userInfo, int notificationId,
+        string actionId, string outcome) {
+
+    database:AuditLogEntry entry = {
+        category: AUDIT_CATEGORY_NOTIFICATION,
+        action: AUDIT_ACTION_NOTIFICATION_ACTION_ATTEMPTED,
+        actorId: userInfo.userId,
+        actorEmail: userInfo.email,
+        description: string `Notification ${notificationId} action ${actionId}: ${outcome}`,
+        metadata: {notificationId, actionId, outcome}
+    };
+
+    database:ExecutionSuccessResult|error result = database:addAuditLog(entry);
+    if result is error {
+        log:printError("Failed to record the notification action in the audit log!", result,
+                userId = userInfo.userId, notificationId = notificationId, actionId = actionId);
+    }
+}

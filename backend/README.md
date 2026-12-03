@@ -18,6 +18,7 @@ backend/
 ├── config.toml.local # Sample config file
 ├── resources/migrations/ # Numbered, hand-applied database migrations
 ├── modules
+│   ├── actions/ # Notification action handlers (e.g. sre-acknowledge) and their state machine
 │   ├── database/ # Database access module
 │   ├── authorization/ # Authorization module
 │   ├── entity/ # Integration with entity domain module to retrieve user data
@@ -55,6 +56,36 @@ bal run
 | `/users/fcm-tokens?group=test&startIndex=0` | GET    | Fetch user's fcm tokens for a given group             | `FcmTokenResponse` |
 | `/users/fcm-tokens`                         | POST   | Add FCM token of a user                               | `201 Created`      |
 | `/users/fcm-tokens`                         | DELETE | Delete FCM token of a user                            | `200 OK`           |
+| `/user/notifications?startIndex=0`          | GET    | Notifications of the user, each with its `actions`    | `NotificationResponse` |
+| `/user/notifications/{id}/actions/{actionId}` | POST | Perform a server action of a notification            | `ActionState`      |
+
+### Notification actions
+
+A notification can carry action buttons, written by the push service into
+`push_notification.actions` (migration 003). `GET /user/notifications` returns them without their
+server-only `payload`, each with its `state` (`null` until somebody acts) from
+`push_notification_action_state` (migration 004). An action is shared by every recipient: the first
+one to act closes it for everyone.
+
+`POST /user/notifications/{id}/actions/{actionId}` (no body) returns the `ActionState`
+`{actionId, status, actedBy, actedAt, result}`:
+
+- `404` when the notification does not exist, the caller is not a recipient (UUID in
+  `target_users` or a group in `target_roles`), or the action is not on it.
+- `400` for a `route` action (opened on the device) or an unknown server action type.
+- `200` with the existing state when it is `done` or `expired`; the handler does not run again.
+- `409` with the state while it is `pending` (another tap is in flight).
+- A `failed` action may be retried. Past its `expiresAt` it is recorded as `expired`.
+- A `pending` state untouched for longer than `pendingStaleSeconds` (default 120, set under
+  `[superapp_mobile_service.actions]`) is treated like `failed`: its handler run never recorded an
+  outcome, e.g. the backend restarted mid-call. The next tap takes it over with a guarded update,
+  so only one caller wins, and runs the handler again. A fresh `pending` still returns `409`.
+- Otherwise the state is claimed as `pending`, the handler runs, and the outcome (`done` or
+  `failed` with `{"error": ...}`) is returned with `200`.
+
+Every attempt, refused ones included, is written to `audit_log` (category `notification`).
+Handlers live in `modules/actions`; `sre-acknowledge` uses the `[sreIncident]` settings in
+`config.toml.local`.
 
 ## Schema Definitions
 
@@ -69,6 +100,7 @@ bal run
 | **user_config**       | Stores user details and configurations for the Super App.                                                          |
 | **app_configs**       | Stores configurations for the Super App.                                                                           |
 | **device_token**      | Stores FCM tokens of a device.                                                                                     |
+| **push_notification_action_state** | Outcome of each notification server action, one row per notification and action. |
 | **audit_log**         | Append-only trail of user actions across superapp features, e.g. issuing a business card wallet pass.             |
 
 ### audit_log
