@@ -24,12 +24,20 @@ import { useLocalNotifications } from "@/hooks/useLocalNotifications";
 import { Notification, useNotifications } from "@/hooks/useNotifications";
 import { convertToUtc } from "@/utils/date";
 import { useIsFocused } from "expo-router/react-navigation";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, RefreshControl, View } from "react-native";
 
+/** How long the notification a tapped push named stays highlighted. */
+const FOCUS_HIGHLIGHT_MS = 2500;
+
 export default function Notifications() {
   const { colors } = useBrandTheme();
+  // Set by a push tap (useNotificationNavigation): the server notification to scroll
+  // to and highlight.
+  const { notificationId: focusParam } = useLocalSearchParams<{
+    notificationId?: string;
+  }>();
 
   // Notifications are fetched only with a session; My Apps has the Sign In for it.
   useLeaveWhenSessionEnds(() => router.navigate(ScreenPaths.MY_APPS));
@@ -82,12 +90,56 @@ export default function Notifications() {
     }, [])
   );
 
+  // Scroll to the notification a push tap named, then highlight it briefly. A push is
+  // usually newer than the cached list, so a miss refetches once before giving up.
+  const listRef = useRef<FlatList<Notification>>(null);
+  const [focusedId, setFocusedId] = useState<number | null>(null);
+  const [refetchedFor, setRefetchedFor] = useState<string | null>(null);
+  const isRefetchingForFocus = useRef(false);
+  const focusIndex = useRef(0);
+
+  useEffect(() => {
+    if (!focusParam || isLoading || isRefetchingForFocus.current) return;
+    const id = Number(focusParam);
+    const index = allNotifications.findIndex((note) => note.id === id);
+    if (index === -1) {
+      if (refetchedFor !== focusParam) {
+        isRefetchingForFocus.current = true;
+        refresh().finally(() => {
+          isRefetchingForFocus.current = false;
+          setRefetchedFor(focusParam);
+        });
+      } else {
+        router.setParams({ notificationId: undefined });
+      }
+      return;
+    }
+    focusIndex.current = index;
+    setFocusedId(id);
+    router.setParams({ notificationId: undefined });
+  }, [focusParam, allNotifications, isLoading, refetchedFor, refresh]);
+
+  useEffect(() => {
+    if (focusedId === null) return;
+    const index = focusIndex.current;
+    // After the list has laid out the rows it just received.
+    const scroll = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 });
+    }, 100);
+    const unhighlight = setTimeout(() => setFocusedId(null), FOCUS_HIGHLIGHT_MS);
+    return () => {
+      clearTimeout(scroll);
+      clearTimeout(unhighlight);
+    };
+  }, [focusedId]);
+
   const renderItem = ({ item }: { item: Notification }) => {
     const itemTime = convertToUtc(item.createdAt)?.getTime() ?? 0;
     return (
       <NotificationItem
         item={item}
         isNew={highlightTime !== null && itemTime > highlightTime}
+        isHighlighted={item.id === focusedId}
       />
     );
   };
@@ -96,8 +148,26 @@ export default function Notifications() {
     // The list is the screen root so the native bar insets and blurs over it
     allNotifications.length > 0 ? (
       <FlatList
+        ref={listRef}
+        testID="notifications-list"
         data={allNotifications}
         renderItem={renderItem}
+        extraData={focusedId}
+        // Rows vary in height, so an index past the rendered window is reached by
+        // estimate first, then exactly.
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          listRef.current?.scrollToOffset({
+            offset: averageItemLength * index,
+            animated: true,
+          });
+          setTimeout(() => {
+            listRef.current?.scrollToIndex({
+              index,
+              animated: true,
+              viewPosition: 0.3,
+            });
+          }, 250);
+        }}
         keyExtractor={(item) => item.id.toString()}
         refreshControl={
           <RefreshControl

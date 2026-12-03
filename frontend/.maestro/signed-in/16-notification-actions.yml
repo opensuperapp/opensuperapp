@@ -1,0 +1,85 @@
+# Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Actionable notification: Notifications shows the seeded notification's
+# Acknowledge button; tapping it POSTs the action and, once the list is
+# refetched, the button reads "Acknowledged by <email>" and is disabled.
+#
+# Needs a signed-in simulator (see the signed-in suite's README) and a
+# notification seeded for this user with the sre-acknowledge action and no
+# state, against a backend whose incident API is a local fake. It ACTS on
+# that notification, so never point it at live data.
+#
+# NOTIFICATION_ID (optional): the seeded push_notification.id. With it the
+# flow drives that notification's button by testID
+# (notification-action-<id>-acknowledge); without it, the first enabled
+# Acknowledge button.
+# Self-contained (no common/ subflows) so it runs on its own.
+appId: ${BUNDLE_IDENTIFIER}
+name: signed-in-notification-actions
+tags: [signed-in, notifications]
+env:
+  ACTION_ID: "notification-action-${typeof NOTIFICATION_ID !== 'undefined' ? NOTIFICATION_ID : '[0-9]+'}-acknowledge"
+---
+# Launch without clearing state, so the simulator's sign-in survives.
+- launchApp:
+    stopApp: true
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: {id: "bubble\\.left\\.and\\.bubble\\.right.*"}
+          timeout: 45000
+          label: "Signed in (Chat tab present)"
+      - tapOn: {id: "square\\.grid\\.3x3.*"}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible: "Chat"
+          timeout: 45000
+          label: "Signed in (Chat tab present)"
+      - tapOn: "My Apps"
+
+# My Apps' header bell opens Notifications.
+- extendedWaitUntil:
+    visible: "Notifications"
+    timeout: 30000
+- tapOn: "Notifications"
+- extendedWaitUntil:
+    visible: {id: "notifications-list"}
+    timeout: 30000
+# The list is cached for minutes; pull to refresh so the seeded row is there.
+- swipe:
+    start: "50%,35%"
+    end: "50%,80%"
+- scrollUntilVisible:
+    element: {id: "${ACTION_ID}", enabled: true}
+    direction: DOWN
+    timeout: 30000
+- takeScreenshot: si-notification-action-before
+- assertVisible: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
+- tapOn: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
+
+# The POST and the refetch decide; the app never marks it done by itself.
+- extendedWaitUntil:
+    visible: {id: "${ACTION_ID}", text: "Acknowledged by .*"}
+    timeout: 30000
+- assertVisible: {id: "${ACTION_ID}", text: "Acknowledged by .*", enabled: false}
+- assertNotVisible: {id: "${ACTION_ID}-error"}
+- takeScreenshot: si-notification-action-after
