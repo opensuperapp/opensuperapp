@@ -13,6 +13,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+import superapp_mobile_service.actions;
+
 import ballerina/sql;
 import ballerinax/mysql;
 
@@ -212,6 +214,8 @@ public type DbNotification record {|
     string title;
     # Message body
     string message;
+    # Action definitions as stored, a JSON array, or nil when the notification has none
+    string? actions;
     # Creator of the notification
     @sql:Column {name: "created_by"}
     string createdBy;
@@ -230,6 +234,35 @@ public type Notification record {|
     string message;
     # Creation timestamp
     string createdAt;
+    # Actions of the notification, without their payload, each with its state. [] when it has none.
+    NotificationAction[] actions;
+|};
+
+# An action of a notification as returned to the app.
+public type NotificationAction actions:NotificationAction;
+
+# Outcome of a server action on a notification, shared by every recipient.
+public type ActionState actions:ActionState;
+
+# Record type for a `push_notification_action_state` row.
+type DbActionState record {|
+    # ID of the notification
+    @sql:Column {name: "notification_id"}
+    int notificationId;
+    # ID of the action
+    @sql:Column {name: "action_id"}
+    string actionId;
+    # Status of the action. Read as a string: the driver cannot map a MySQL ENUM onto a union of
+    # string literals, so `toActionState` narrows it.
+    string status;
+    # UUID of the user who acted
+    @sql:Column {name: "acted_by"}
+    string actedBy;
+    # When the user acted, in seconds since the epoch
+    @sql:Column {name: "acted_at_epoch"}
+    int actedAtEpoch;
+    # Handler output as stored, a JSON document, or nil
+    string? result;
 |};
 
 # Record type for the notification response.

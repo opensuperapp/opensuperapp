@@ -351,6 +351,9 @@ version = "2.8.4"
 dependencies = [
 	{org = "ballerina", name = "jballerina.java"}
 ]
+modules = [
+	{org = "ballerina", packageName = "time", moduleName = "time"}
+]
 
 [[package]]
 org = "ballerina"
@@ -454,12 +457,14 @@ dependencies = [
 	{org = "ballerina", name = "log"},
 	{org = "ballerina", name = "otel"},
 	{org = "ballerina", name = "sql"},
+	{org = "ballerina", name = "time"},
 	{org = "ballerinai", name = "observe"},
 	{org = "ballerinax", name = "mysql"},
 	{org = "ballerinax", name = "mysql.driver"}
 ]
 modules = [
 	{org = "opensuperapp", packageName = "superapp_mobile_service", moduleName = "superapp_mobile_service"},
+	{org = "opensuperapp", packageName = "superapp_mobile_service", moduleName = "superapp_mobile_service.actions"},
 	{org = "opensuperapp", packageName = "superapp_mobile_service", moduleName = "superapp_mobile_service.authorization"},
 	{org = "opensuperapp", packageName = "superapp_mobile_service", moduleName = "superapp_mobile_service.database"},
 	{org = "opensuperapp", packageName = "superapp_mobile_service", moduleName = "superapp_mobile_service.entity"},

@@ -21,3 +21,6 @@ public const int NOTIFICATION_ITEMS_PER_PAGE = 100;
 public const AUDIT_CATEGORY_BUSINESS_CARD = "business_card";
 public const AUDIT_ACTION_APPLE_WALLET_PASS_ISSUED = "apple_wallet_pass_issued";
 public const AUDIT_ACTION_GOOGLE_WALLET_PASS_ISSUED = "google_wallet_pass_issued";
+
+public const AUDIT_CATEGORY_NOTIFICATION = "notification";
+public const AUDIT_ACTION_NOTIFICATION_ACTION_ATTEMPTED = "notification_action_attempted";
