@@ -13,8 +13,11 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+import superapp_mobile_service.actions;
+
 import ballerina/log;
 import ballerina/sql;
+import ballerina/time;
 
 public configurable string defaultMicroAppsGroup = ?; // Default micro apps group name
 
@@ -292,12 +295,18 @@ public isolated function getNotifications(string[] groups, string userId, int st
     stream<DbNotification, sql:Error?> result =
         databaseClient->query(getNotificationsQuery(groups, userId, startIndex, itemsPerPage));
 
-    Notification[] notifications = check from DbNotification notification in result
+    DbNotification[] rows = check from DbNotification notification in result
+        select notification;
+    map<map<ActionState>> states = check getActionStates(rows);
+
+    Notification[] notifications = from DbNotification notification in rows
         select {
             id: notification.id,
             title: notification.title,
             message: notification.message,
-            createdAt: notification.createdAt
+            createdAt: notification.createdAt,
+            actions: actions:toNotificationActions(notification.actions,
+                    states[notification.id.toString()] ?: {})
         };
 
     return {
@@ -317,4 +326,126 @@ public isolated function getNotifications(string[] groups, string userId, int st
 public isolated function addAuditLog(AuditLogEntry entry) returns ExecutionSuccessResult|error {
     sql:ExecutionResult result = check databaseClient->execute(addAuditLogQuery(entry));
     return result.cloneWithType(ExecutionSuccessResult);
+}
+
+# Loads the action states of a page of notifications with one query.
+#
+# + rows - Notifications of the page
+# + return - States keyed by notification ID, then by action ID
+isolated function getActionStates(DbNotification[] rows) returns map<map<ActionState>>|error {
+    int[] notificationIds = from DbNotification row in rows
+        where row.actions is string
+        select row.id;
+    map<map<ActionState>> states = {};
+    if notificationIds.length() == 0 {
+        return states;
+    }
+    stream<DbActionState, sql:Error?> result = databaseClient->query(getActionStatesQuery(notificationIds));
+    check from DbActionState row in result
+        do {
+            string key = row.notificationId.toString();
+            map<ActionState> notificationStates = states[key] ?: {};
+            notificationStates[row.actionId] = check toActionState(row);
+            states[key] = notificationStates;
+        };
+    return states;
+}
+
+# Get a notification by ID, only if the user is one of its recipients.
+#
+# + notificationId - ID of the notification
+# + groups - Array of user groups
+# + userId - User UUID to match against target_users
+# + return - The notification, nil when it does not exist or the user is not a recipient, or an error
+public isolated function getRecipientNotification(int notificationId, string[] groups, string userId)
+    returns DbNotification|error? {
+
+    DbNotification|sql:Error row =
+        databaseClient->queryRow(getRecipientNotificationQuery(notificationId, groups, userId));
+    if row is sql:NoRowsError {
+        return;
+    }
+    return row;
+}
+
+# Maps a `push_notification_action_state` row to the state returned to the app.
+#
+# + row - State row read from the database
+# + return - The state, or an error if the stored status is unknown
+isolated function toActionState(DbActionState row) returns ActionState|error {
+    actions:ActionStatus status = check row.status.ensureType();
+    string? storedResult = row.result;
+    json result = ();
+    if storedResult is string {
+        json|error parsed = storedResult.fromJsonString();
+        if parsed is error {
+            log:printWarn("Ignoring an unreadable action result", parsed, notificationId = row.notificationId,
+                    actionId = row.actionId);
+        } else {
+            result = parsed;
+        }
+    }
+    return {
+        actionId: row.actionId,
+        status,
+        actedBy: row.actedBy,
+        actedAt: time:utcToString([row.actedAtEpoch, 0]),
+        result
+    };
+}
+
+# MySQL error code of a duplicate key violation.
+const int MYSQL_DUPLICATE_KEY = 1062;
+
+# Stores action states in `push_notification_action_state`.
+public isolated class ActionStateDbStore {
+    *actions:ActionStateStore;
+
+    public isolated function getState(int notificationId, string actionId) returns ActionState|error? {
+        DbActionState|sql:Error row = databaseClient->queryRow(getActionStateQuery(notificationId, actionId));
+        if row is sql:NoRowsError {
+            return;
+        }
+        if row is sql:Error {
+            return row;
+        }
+        return toActionState(row);
+    }
+
+    public isolated function insertState(int notificationId, string actionId, actions:ActionStatus status,
+            string actedBy) returns boolean|error {
+        sql:ExecutionResult|sql:Error result =
+            databaseClient->execute(insertActionStateQuery(notificationId, actionId, status, actedBy));
+        if result is sql:DatabaseError && result.detail().errorCode == MYSQL_DUPLICATE_KEY {
+            return false;
+        }
+        if result is sql:Error {
+            return result;
+        }
+        return true;
+    }
+
+    public isolated function reclaimFailed(int notificationId, string actionId, actions:ActionStatus status,
+            string actedBy) returns boolean|error {
+        sql:ExecutionResult result = check databaseClient->execute(
+                reclaimFailedActionStateQuery(notificationId, actionId, status, actedBy));
+        return result.affectedRowCount == 1;
+    }
+
+    public isolated function reclaimStalePending(int notificationId, string actionId,
+            actions:ActionStatus status, string actedBy, int staleSeconds) returns boolean|error {
+        sql:ExecutionResult result = check databaseClient->execute(
+                reclaimStalePendingActionStateQuery(notificationId, actionId, status, actedBy, staleSeconds));
+        return result.affectedRowCount == 1;
+    }
+
+    public isolated function completeState(int notificationId, string actionId, actions:HandlerStatus status,
+            json result) returns error? {
+        sql:ExecutionResult updated = check databaseClient->execute(
+                completeActionStateQuery(notificationId, actionId, status, result.toJsonString()));
+        if updated.affectedRowCount != 1 {
+            return error("Action state was not pending when its outcome was recorded",
+                    notificationId = notificationId, actionId = actionId);
+        }
+    }
 }
