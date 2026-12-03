@@ -15,6 +15,7 @@
 // under the License.
 import {
   getMicroAppTarget,
+  getNotificationId,
   readNotificationData,
 } from "@/utils/notificationPayload";
 import type * as Notifications from "expo-notifications";
@@ -102,5 +103,64 @@ describe("getMicroAppTarget", () => {
     ["a non-string microAppId", { microAppId: 42 }],
   ])("returns null with %s", (_, keys) => {
     expect(getMicroAppTarget(ios(keys))).toBeNull();
+  });
+});
+
+describe("getNotificationId", () => {
+  const ios = (keys: Record<string, unknown>) =>
+    response({ data: null }, { type: "push", payload: { aps: {}, ...keys } });
+  const android = (data: Record<string, unknown>) =>
+    response({ data }, { type: "push", remoteMessage: { data } });
+
+  it("reads notificationId, a string in the push data (Android shape)", () => {
+    expect(getNotificationId(android({ notificationId: "42", incident_id: "INC-0001" }))).toBe(42);
+  });
+
+  it("reads notificationId from the APNs payload (iOS shape)", () => {
+    expect(getNotificationId(ios({ notificationId: "42" }))).toBe(42);
+  });
+
+  it("accepts a number", () => {
+    expect(getNotificationId(ios({ notificationId: 42 }))).toBe(42);
+  });
+
+  it("reads both keys when a push carries both", () => {
+    const r = android({ notificationId: "7", microAppId: APP_ID, launchData: '{"a":1}' });
+
+    expect(getNotificationId(r)).toBe(7);
+    expect(getMicroAppTarget(r)).toEqual({ microAppId: APP_ID, launchData: '{"a":1}' });
+  });
+
+  it("returns null and leaves the micro app alone when only microAppId is sent", () => {
+    const r = android({ microAppId: APP_ID });
+
+    expect(getNotificationId(r)).toBeNull();
+    expect(getMicroAppTarget(r)).toEqual({ microAppId: APP_ID });
+  });
+
+  it("returns null for a push with neither", () => {
+    const r = android({ incident_id: "INC-0001" });
+
+    expect(getNotificationId(r)).toBeNull();
+    expect(getMicroAppTarget(r)).toBeNull();
+  });
+
+  it.each([
+    ["an empty string", ""],
+    ["whitespace", "  "],
+    ["a non-numeric string", "abc"],
+    ["a fraction", "4.2"],
+    ["zero", "0"],
+    ["a negative id", "-3"],
+    ["a number past the safe range", "99999999999999999999"],
+    ["an object", { id: 42 }],
+    ["null", null],
+    ["a boolean", true],
+  ])("returns null for %s", (_, notificationId) => {
+    expect(getNotificationId(ios({ notificationId }))).toBeNull();
+  });
+
+  it("copes with no trigger and no data", () => {
+    expect(getNotificationId(response({}, null))).toBeNull();
   });
 });

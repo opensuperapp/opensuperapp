@@ -22,6 +22,7 @@ import {
 import type { RootState } from "@/context/store";
 import {
   getMicroAppTarget,
+  getNotificationId,
   MicroAppTarget,
 } from "@/utils/notificationPayload";
 import { openMicroApp } from "@/utils/openMicroApp";
@@ -43,24 +44,39 @@ export const APPS_LIST_WAIT_MS = 5000;
 // the listener, as the same serialized response. The identifier alone is not one
 // notification (Android uses data.tag, iOS the apns-collapse-id, a local reminder
 // the id its micro app chose), so a later notification can reuse it; its date tells
-// them apart.
-type Tap = { key: string; target: MicroAppTarget | null };
+// them apart. `notificationId` names the server notification the push stands for, so
+// Notifications can scroll to and highlight it.
+type Tap = {
+  key: string;
+  target: MicroAppTarget | null;
+  notificationId: number | null;
+};
 
 const toTap = (response: Notifications.NotificationResponse): Tap | null =>
   response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER
     ? {
         key: `${response.notification.request.identifier}:${response.notification.date}`,
         target: getMicroAppTarget(response),
+        notificationId: getNotificationId(response),
       }
     : null;
 
 // A tap can arrive while a root-level screen (a micro app) is on top of the tabs.
 // Pushing the tab route from there stacked a second (tabs) and the follow-up push
 // landed on Feed, so close those screens first, then switch tab and push.
-const openNotifications = () => {
+// `notificationId`, when the push named one, tells the screen which item to scroll to
+// and highlight.
+const openNotifications = (notificationId: number | null = null) => {
   if (router.canDismiss()) router.dismissAll();
   router.navigate(ScreenPaths.MY_APPS);
-  router.push(ScreenPaths.NOTIFICATIONS);
+  if (notificationId === null) {
+    router.push(ScreenPaths.NOTIFICATIONS);
+  } else {
+    router.push({
+      pathname: ScreenPaths.NOTIFICATIONS,
+      params: { notificationId: String(notificationId) },
+    });
+  }
 };
 
 /**
@@ -73,7 +89,9 @@ const openNotifications = () => {
  *   no list within APPS_LIST_WAIT_MS: Notifications instead, without asking anything.
  *   The apps list outlives a sign-out in storage, so it alone does not mean the app
  *   may open; a tap waits for a session still being restored at startup.
- * - Any other notification opens Notifications (under My Apps).
+ * - Any other notification opens Notifications (under My Apps). When it names a
+ *   server notification (`notificationId`), that item is scrolled to and highlighted;
+ *   so is a micro app's notification that falls back to Notifications.
  *
  * Nothing navigates before the tab bar has restored the last tab, which would
  * otherwise replace the screen a launching tap opened; the restore leaves the first
@@ -118,7 +136,11 @@ export const useNotificationNavigation = () => {
         if (!pending) return;
         await AsyncStorage.removeItem(PENDING_NOTIFICATION_NAVIGATION);
         if (isMounted && !hasExpoTap.current)
-          setPendingTap({ key: `legacy:${pending}`, target: null });
+          setPendingTap({
+            key: `legacy:${pending}`,
+            target: null,
+            notificationId: null,
+          });
       })
       .catch((error) =>
         console.error("Error reading pending notification navigation:", error)
@@ -155,7 +177,7 @@ export const useNotificationNavigation = () => {
     if (handled.current.has(pendingTap.key)) return;
     handled.current.add(pendingTap.key);
 
-    const { target } = pendingTap;
+    const { target, notificationId } = pendingTap;
     const opened =
       target !== null &&
       isSignedIn &&
@@ -175,7 +197,7 @@ export const useNotificationNavigation = () => {
           : `Notification tap: not signed in, so micro app ${target.microAppId} is not opened; opening Notifications instead.`
       );
     }
-    if (!opened) openNotifications();
+    if (!opened) openNotifications(notificationId);
 
     setPendingTap(null);
     // Otherwise a remount of the root layout would replay the launching tap.

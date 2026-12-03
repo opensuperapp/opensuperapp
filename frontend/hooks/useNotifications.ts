@@ -21,11 +21,50 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { useSelector } from "react-redux";
 
+/** Where an action is at, as the backend records it (one row per notification + action). */
+export type NotificationActionStatus = "pending" | "done" | "failed" | "expired";
+
+/** The backend's record of the first (and, once done, only) attempt at an action. */
+export interface NotificationActionState {
+  status: NotificationActionStatus;
+  /** The acting user's UUID. */
+  actedBy: string | null;
+  actedAt: string | null;
+  /**
+   * Handler output: `{acknowledgedBy, incidentState}` for sre-acknowledge when done,
+   * `{error}` when failed.
+   */
+  result: Record<string, unknown> | null;
+}
+
+/** The micro app a route action opens. */
+export interface NotificationActionTarget {
+  microAppId: string;
+  launchData?: string | null;
+}
+
+/** A button a notification offers. A server action's payload never reaches the app. */
+export interface NotificationAction {
+  id: string;
+  kind: "server" | "route" | (string & {});
+  label: string;
+  /** Server actions only; the app knows "sre-acknowledge". */
+  type?: string | null;
+  /** Route actions only. */
+  target?: NotificationActionTarget | null;
+  /** RFC 3339; past it the action can no longer be taken. */
+  expiresAt?: string | null;
+  /** null until someone acts. */
+  state?: NotificationActionState | null;
+}
+
 export interface Notification {
   id: number;
   title: string;
   message: string;
   createdAt: string;
+  /** Empty when the notification offers none; absent on local notifications. */
+  actions?: NotificationAction[];
 }
 
 interface NotificationResponse {
