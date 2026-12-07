@@ -48,6 +48,18 @@ scimUrl=""
 
 [superapp_mobile_service.wallet]
 walletServiceBaseUrl=""
+
+[superapp_mobile_service.actions]
+# Seconds after which an unfinished `pending` notification action may be retried. Optional, default 120.
+#pendingStaleSeconds=120
+
+# SRE incident API behind the `sre-acknowledge` notification action. Optional: left empty, taps
+# on that action are recorded as failed and nothing is called.
+[superapp_mobile_service.actions.sreIncident]
+url=""            # e.g. "https://api.example.com/sre"
+tokenUrl=""       # e.g. "https://auth.example.com/oauth2/token"
+clientId=""
+clientSecret=""
     
 [ballerina.log]
 level = ""

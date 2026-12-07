@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import superapp_mobile_service.actions;
 import superapp_mobile_service.authorization;
 import superapp_mobile_service.database;
 import superapp_mobile_service.entity;
@@ -30,6 +31,8 @@ configurable string mobileAppReviewerEmail = ?; // App store reviewer email
 configurable MicroAppScope[] appScopes = []; // Additional scopes required for micro-apps
 
 const int MAX_ITEMS_PER_PAGE = 1000;
+
+final database:ActionStateDbStore actionStateStore = new;
 
 @display {
     label: "SuperApp Mobile Service",
@@ -677,5 +680,67 @@ service http:InterceptableService / on new http:Listener(9090, config = {request
         }
 
         return notifications;
+    }
+
+    # Performs a server action of a notification on behalf of one of its recipients.
+    #
+    # The first recipient to act closes the action for everyone; later taps get the same state.
+    #
+    # + ctx - Request context
+    # + id - ID of the notification
+    # + actionId - ID of the action
+    # + return - The action state (200), 404 when the notification or action is not the caller's,
+    # 400 for an action the server cannot run, 409 with the pending state while another tap is in
+    # flight, or 500
+    resource function post user/notifications/[int id]/actions/[string actionId](http:RequestContext ctx)
+        returns http:Ok|http:NotFound|http:BadRequest|http:Conflict|http:InternalServerError {
+
+        authorization:CustomJwtPayload|error userInfo = ctx.getWithType(authorization:HEADER_USER_INFO);
+        if userInfo is error {
+            return <http:InternalServerError>{
+                body: {
+                    message: ERR_MSG_USER_HEADER_NOT_FOUND
+                }
+            };
+        }
+
+        database:DbNotification|error? notification =
+            database:getRecipientNotification(id, userInfo.groups ?: [], userInfo.userId);
+        if notification is error {
+            string customError = "Error occurred while retrieving the notification";
+            log:printError(customError, notification, notificationId = id);
+            future<()> _ = start recordNotificationActionAudit(userInfo, id, actionId, "error");
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if notification is () {
+            future<()> _ = start recordNotificationActionAudit(userInfo, id, actionId, "not_found");
+            return <http:NotFound>{body: {message: "Notification not found"}};
+        }
+
+        actions:PerformResult|error performed = actions:performAction(actionStateStore, id, notification.actions,
+                actionId, {userId: userInfo.userId, email: userInfo.email});
+        if performed is error {
+            string customError = "Error occurred while performing the notification action";
+            log:printError(customError, performed, notificationId = id, actionId = actionId);
+            future<()> _ = start recordNotificationActionAudit(userInfo, id, actionId, "error");
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+
+        database:ActionState? state = performed.state;
+        string outcome = state is () ? performed.code : performed.code == "conflict" ? "conflict" : state.status;
+        future<()> _ = start recordNotificationActionAudit(userInfo, id, actionId, outcome);
+
+        match performed.code {
+            "not_found" => {
+                return <http:NotFound>{body: {message: performed.message ?: "Action not found"}};
+            }
+            "bad_request" => {
+                return <http:BadRequest>{body: {message: performed.message ?: "Action cannot be performed"}};
+            }
+            "conflict" => {
+                return <http:Conflict>{body: state};
+            }
+        }
+        return <http:Ok>{body: state};
     }
 }
