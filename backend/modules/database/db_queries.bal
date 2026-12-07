@@ -322,7 +322,7 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
             WHERE
                 (`, usersFilter, `)
             ORDER BY
-                created_at DESC
+                created_at DESC, id DESC
             LIMIT ${itemsPerPage} OFFSET ${startIndex}
         `);
     }
@@ -340,7 +340,7 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
         WHERE
             (`, rolesFilter, ` OR `, usersFilter, `)
         ORDER BY
-            created_at DESC
+            created_at DESC, id DESC
         LIMIT ${itemsPerPage} OFFSET ${startIndex}
     `);
 }
