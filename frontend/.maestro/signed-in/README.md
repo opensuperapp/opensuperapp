@@ -6,7 +6,7 @@ them act on data, so run them only against a local backend and database.
 
 | Flow | Checks |
 | --- | --- |
-| `16-notification-actions.yml` | A seeded notification's Acknowledge button (`sre-acknowledge`, confirm `tap`) asks "Acknowledge?", and after confirming the refetched list shows "Acknowledged by <email>" with the button disabled |
+| `16-notification-actions.yml` | A seeded notification's Acknowledge button (`sre-acknowledge`, confirm `tap`) asks "Acknowledge?", and after confirming the button shows the POST's result, "Acknowledged by <email>", disabled. It does not wait for the background refetch of the list |
 
 ## 1. Local backend and fake incident API
 

@@ -16,8 +16,8 @@
 
 # Actionable notification: Notifications shows the seeded notification's
 # Acknowledge button; tapping it asks "Acknowledge?" (the action has
-# confirm "tap"), confirming POSTs the action and, once the list is
-# refetched, the button reads "Acknowledged by <email>" and is disabled.
+# confirm "tap"), confirming POSTs the action and, from the POST's
+# answer, the button reads "Acknowledged by <email>" and is disabled.
 #
 # Needs a dev build signed in on a simulator or emulator, a local backend
 # whose incident API is a local fake, and a notification seeded for this
@@ -27,9 +27,11 @@
 # at live data. Runs unchanged on iOS and
 # Android; platform blocks cover what differs:
 # - The tab bar (SF Symbol id on iOS, "My Apps" label on Android).
-# - The button's label: on iOS it is the testID'd element's own text; on
-#   Android that element only carries an accessibility label and the text
-#   is a child, so it is matched with containsDescendants.
+# - The button's label: on iOS it is the testID'd element's accessibility
+#   label, which once done is "<action label>, <status>" ("Acknowledge,
+#   Acknowledged by <email>"), so the done check starts with ".*"; on
+#   Android that element only carries an accessibility label and the
+#   visible text is a child, so it is matched with containsDescendants.
 # - The dialog's confirm button: Android's system alert button
 #   (android:id/button1); on iOS the alert's "Acknowledge" inside the alert
 #   titled "Acknowledge?" (childOf). Relative selectors (below/rightOf)
@@ -140,13 +142,16 @@ env:
       - tapOn: {id: "android:id/button1", text: "(?i)acknowledge"}
 - assertNotVisible: "Acknowledge\\?"
 
-# The POST and the refetch decide; the app never marks it done by itself.
+# The POST's answer decides (written into the list cache before the
+# background refetch, which this does not wait for); the app never marks it
+# done by itself. iOS reads the accessibility label "Acknowledge,
+# Acknowledged by <email>", hence the leading ".*".
 - runFlow:
     when:
       platform: iOS
     commands:
       - extendedWaitUntil:
-          visible: {id: "${ACTION_ID}", text: "Acknowledged by .*", enabled: false}
+          visible: {id: "${ACTION_ID}", text: ".*Acknowledged by .*", enabled: false}
           timeout: 30000
 - runFlow:
     when:
