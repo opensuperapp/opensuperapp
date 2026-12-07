@@ -89,6 +89,8 @@ not look at either field.
   `[superapp_mobile_service.actions]`) is treated like `failed`: its handler run never recorded an
   outcome, e.g. the backend restarted mid-call. The next tap takes it over with a guarded update,
   so only one caller wins, and runs the handler again. A fresh `pending` still returns `409`.
+  `GET /user/notifications` shows such a stale `pending` as `failed` (with a "try again" error), so
+  the app offers a retry instead of a spinner that never ends.
   An outcome is recorded only under the claim that ran the handler (the `acted_by` and `acted_at`
   it wrote): if the earlier run does finish after the takeover, its outcome is dropped with a
   warning and that caller gets the stored state, so the reclaimer's outcome stands.

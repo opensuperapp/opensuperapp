@@ -64,8 +64,11 @@ public isolated function parseActions(string? rawActions) returns ActionDefiniti
 #
 # + rawActions - `push_notification.actions` column value
 # + states - States of this notification's actions, keyed by action ID
+# + now - Current time, to spot a `pending` state that has gone stale
+# + staleSeconds - Age after which a `pending` state can be taken over by a new tap
 # + return - Actions to return, [] when there are none or the column cannot be parsed
-public isolated function toNotificationActions(string? rawActions, map<ActionState> states)
+public isolated function toNotificationActions(string? rawActions, map<ActionState> states,
+        time:Utc now = time:utcNow(), int staleSeconds = pendingStaleSeconds)
         returns NotificationAction[] {
     ActionDefinition[]|error actions = parseActions(rawActions);
     if actions is error {
@@ -81,7 +84,7 @@ public isolated function toNotificationActions(string? rawActions, map<ActionSta
             'type: action?.'type,
             target: action?.target,
             expiresAt: action?.expiresAt,
-            state: states[action.id]
+            state: presentState(states[action.id], now, staleSeconds)
         };
         // Passed through as stored, including values this backend does not know: the app decides.
         // A non-string style only affects looks, so it is ignored rather than dropping the action.
@@ -96,6 +99,31 @@ public isolated function toNotificationActions(string? rawActions, map<ActionSta
         views.push(view);
     }
     return views;
+}
+
+# A `pending` state older than `staleSeconds` belongs to a run that never finished, and the next
+# tap takes it over. It is shown as `failed` so the app offers a retry instead of a spinner that
+# never ends.
+#
+# + state - Stored state, if any
+# + now - Current time
+# + staleSeconds - Age after which a `pending` state can be taken over
+# + return - The state to show the app
+isolated function presentState(ActionState? state, time:Utc now, int staleSeconds) returns ActionState? {
+    if state is () || state.status != "pending" {
+        return state;
+    }
+    time:Utc|error actedAt = time:utcFromString(state.actedAt);
+    if actedAt is error || time:utcDiffSeconds(now, actedAt) <= <decimal>staleSeconds {
+        return state;
+    }
+    return {
+        actionId: state.actionId,
+        status: "failed",
+        actedBy: state.actedBy,
+        actedAt: state.actedAt,
+        result: {"error": "The last attempt didn't finish. Try again."}
+    };
 }
 
 # Performs a server action of a notification the caller is a recipient of.

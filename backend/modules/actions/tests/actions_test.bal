@@ -420,3 +420,28 @@ function testNotificationActionsPassStyleAndConfirmThrough() {
     test:assertFalse((<map<json>>views[5].toJson()).hasKey("style"), "a null style is omitted");
     test:assertFalse(views.toJsonString().includes("payload"), "payload must never reach the app");
 }
+
+@test:Config
+function testStalePendingIsShownAsRetryable() returns error? {
+    time:Utc now = check time:utcFromString("2026-12-03T10:10:00Z");
+    ActionState fresh = {actionId: "acknowledge", status: "pending", actedBy: alice.userId,
+        actedAt: "2026-12-03T10:09:00Z", result: ()};
+    NotificationAction[] views = toNotificationActions(ACTIONS, {"acknowledge": fresh}, now, 120);
+    test:assertEquals(views[0].state, fresh, "a pending state inside the window stays pending");
+
+    ActionState stale = {actionId: "acknowledge", status: "pending", actedBy: alice.userId,
+        actedAt: "2026-12-03T10:00:00Z", result: ()};
+    views = toNotificationActions(ACTIONS, {"acknowledge": stale}, now, 120);
+    ActionState? shown = views[0].state;
+    if shown is () {
+        test:assertFail("a stale pending state must still be returned");
+    }
+    test:assertEquals(shown.status, "failed");
+    test:assertEquals(shown.actedBy, alice.userId);
+    test:assertEquals(shown.result, {"error": "The last attempt didn't finish. Try again."});
+
+    ActionState done = {actionId: "acknowledge", status: "done", actedBy: alice.userId,
+        actedAt: "2026-12-03T10:00:00Z", result: {acknowledgedBy: "alice@example.com"}};
+    views = toNotificationActions(ACTIONS, {"acknowledge": done}, now, 120);
+    test:assertEquals(views[0].state, done, "only pending states are re-presented");
+}
