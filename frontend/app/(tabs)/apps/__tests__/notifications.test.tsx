@@ -23,6 +23,7 @@ import Notifications from "../notifications";
 // Mirrors the screen's constants, which a route file does not export.
 const FOCUS_HIGHLIGHT_MS = 2500;
 const MAX_SCROLL_RETRIES = 2;
+const MAX_FOCUS_PAGES = 5;
 
 // The route's params; the screen's own navigation.setParams writes them and
 // re-renders the screen, as expo-router does for the route it belongs to.
@@ -61,19 +62,22 @@ jest.mock("expo-router/react-navigation", () => ({
   useIsFocused: () => mockIsFocused,
 }));
 
-// The server list as useNotifications returns it. refresh is a new function on every
-// render, as the real hook's is.
+// The server list as useNotifications returns it. refresh and loadMore are new
+// functions on every render, as the real hook's are.
 let mockServerNotifications: Notification[] = [];
+let mockHasMore = false;
+let mockIsFetchingNextPage = false;
 const mockRefresh = jest.fn(async () => {});
+const mockLoadMore = jest.fn();
 jest.mock("@/hooks/useNotifications", () => ({
   useNotifications: () => ({
     notifications: mockServerNotifications,
     isLoading: false,
     refresh: () => mockRefresh(),
-    loadMore: jest.fn(),
-    hasMore: false,
+    loadMore: () => mockLoadMore(),
+    hasMore: mockHasMore,
     isRefetching: false,
-    isFetchingNextPage: false,
+    isFetchingNextPage: mockIsFetchingNextPage,
     lastOpenedAt: null,
     markAsRead: jest.fn(),
   }),
@@ -100,6 +104,41 @@ const note = (id: number, minute: number): Notification => ({
   createdAt: `2026-01-01 10:${String(minute).padStart(2, "0")}:00`,
 });
 const LIST = [note(41, 3), note(42, 2), note(43, 1)];
+
+// Re-renders the screen with the hook's current mock state, as a query update does.
+const mockHookUpdate = () => mockRerenders.forEach((rerender) => rerender());
+// Serves pages after the first, the way the real hook's fetchNextPage does: in
+// flight for PAGE_FETCH_MS, then the page appended (or the fetch failed) and hasMore
+// updated.
+const PAGE_FETCH_MS = 50;
+const servePages = (pages: Notification[][], { fail = false } = {}) => {
+  let served = 0;
+  mockLoadMore.mockImplementation(() => {
+    if (!mockHasMore || mockIsFetchingNextPage) return;
+    mockIsFetchingNextPage = true;
+    setTimeout(mockHookUpdate, 0);
+    setTimeout(() => {
+      mockIsFetchingNextPage = false;
+      if (!fail) {
+        mockServerNotifications = [
+          ...mockServerNotifications,
+          ...(pages[served] ?? []),
+        ];
+        served += 1;
+        mockHasMore = served < pages.length;
+      }
+      mockHookUpdate();
+    }, PAGE_FETCH_MS);
+  });
+};
+// Lets every page request this test makes come back (more than the cap needs), in
+// steps short enough that the in-flight render and the settled one stay separate.
+const settlePages = async () => {
+  for (let i = 0; i < (MAX_FOCUS_PAGES + 2) * 10; i++)
+    await advance(PAGE_FETCH_MS / 5);
+};
+const pageOf = (first: number) =>
+  Array.from({ length: 3 }, (_, i) => note(first + i, 0));
 
 let root: ReactTestRenderer;
 const render = async () => {
@@ -136,6 +175,8 @@ beforeEach(() => {
   mockParams = {};
   mockIsFocused = true;
   mockServerNotifications = LIST;
+  mockHasMore = false;
+  mockIsFetchingNextPage = false;
   scrollToIndex = jest
     .spyOn(FlatList.prototype, "scrollToIndex")
     .mockImplementation(() => {});
@@ -189,6 +230,7 @@ describe("Notifications screen: focus on the notification a push named", () => {
     await rerender();
 
     expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockLoadMore).not.toHaveBeenCalled();
     expect(mockSetParams).toHaveBeenCalledTimes(1);
     expect(mockSetParams).toHaveBeenCalledWith({ notificationId: undefined });
     expect(mockParams.notificationId).toBeUndefined();
@@ -208,6 +250,80 @@ describe("Notifications screen: focus on the notification a push named", () => {
     expect(mockRefresh).toHaveBeenCalledTimes(1);
     expect(highlighted()).toEqual([44]);
     expect(mockSetParams).toHaveBeenCalledWith({ notificationId: undefined });
+  });
+
+  it("loads later pages after the refetch, then highlights the notification there", async () => {
+    mockParams = { notificationId: "202" };
+    mockHasMore = true;
+    servePages([pageOf(101), pageOf(201), pageOf(301)]);
+    await render();
+    expect(mockLoadMore).toHaveBeenCalledTimes(1);
+    expect(highlighted()).toEqual([]);
+    expect(mockSetParams).not.toHaveBeenCalled();
+
+    await settlePages();
+
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockRefresh.mock.invocationCallOrder[0]).toBeLessThan(
+      mockLoadMore.mock.invocationCallOrder[0]
+    );
+    // Two pages, one request each, and none after the notification turned up.
+    expect(mockLoadMore).toHaveBeenCalledTimes(2);
+    expect(highlighted()).toEqual([202]);
+    expect(mockSetParams).toHaveBeenCalledTimes(1);
+    expect(mockSetParams).toHaveBeenCalledWith({ notificationId: undefined });
+
+    expect(scrollToIndex).toHaveBeenCalledWith({
+      index: LIST.length + 4,
+      animated: true,
+      viewPosition: 0.3,
+    });
+  });
+
+  it(`stops after ${MAX_FOCUS_PAGES} pages for a notification it never finds, then clears the param`, async () => {
+    mockParams = { notificationId: "99" };
+    mockHasMore = true;
+    servePages(
+      Array.from({ length: MAX_FOCUS_PAGES + 3 }, (_, i) =>
+        pageOf(1000 + i * 10)
+      )
+    );
+    await render();
+    await settlePages();
+    await rerender();
+
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockLoadMore).toHaveBeenCalledTimes(MAX_FOCUS_PAGES);
+    expect(mockHasMore).toBe(true);
+    expect(mockSetParams).toHaveBeenCalledTimes(1);
+    expect(mockParams.notificationId).toBeUndefined();
+    expect(highlighted()).toEqual([]);
+  });
+
+  it("stops when there are no more pages, then clears the param", async () => {
+    mockParams = { notificationId: "99" };
+    mockHasMore = true;
+    servePages([pageOf(101)]);
+    await render();
+    await settlePages();
+
+    expect(mockLoadMore).toHaveBeenCalledTimes(1);
+    expect(mockHasMore).toBe(false);
+    expect(mockSetParams).toHaveBeenCalledTimes(1);
+    expect(mockParams.notificationId).toBeUndefined();
+    expect(highlighted()).toEqual([]);
+  });
+
+  it(`counts failed page loads toward the ${MAX_FOCUS_PAGES}-page cap`, async () => {
+    mockParams = { notificationId: "99" };
+    mockHasMore = true;
+    servePages([pageOf(101)], { fail: true });
+    await render();
+    await settlePages();
+
+    expect(mockLoadMore).toHaveBeenCalledTimes(MAX_FOCUS_PAGES);
+    expect(mockSetParams).toHaveBeenCalledTimes(1);
+    expect(mockParams.notificationId).toBeUndefined();
   });
 
   it("does nothing while unfocused, then resolves the param once focused", async () => {

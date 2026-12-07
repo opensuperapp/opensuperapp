@@ -30,13 +30,35 @@ import {
   useLocalSearchParams,
   useNavigation,
 } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { ActivityIndicator, FlatList, RefreshControl, View } from "react-native";
 
 /** How long the notification a tapped push named stays highlighted. */
 const FOCUS_HIGHLIGHT_MS = 2500;
 /** How many times a failed scroll to that notification is retried. */
 const MAX_SCROLL_RETRIES = 2;
+/**
+ * How many more pages are loaded looking for the notification a push named, after the
+ * refetch. Bounds the search for one that was deleted or is long gone.
+ */
+const MAX_FOCUS_PAGES = 5;
+
+/** The search for the notification a push named, while it is not in the list. */
+type FocusSearch = {
+  param: string;
+  refreshed: boolean;
+  pages: number;
+  // The page this search asked for: the server list's length when it asked, and
+  // whether the fetch was seen in flight.
+  awaitingPage: { length: number; started: boolean } | null;
+};
 
 export default function Notifications() {
   const { colors } = useBrandTheme();
@@ -98,7 +120,8 @@ export default function Notifications() {
   );
 
   // Scroll to the notification a push tap named, then highlight it briefly. A push is
-  // usually newer than the cached list, so a miss refetches once before giving up.
+  // usually newer than the cached list, so a miss refetches once; an older one may be
+  // on a later page, so it then loads pages, at most MAX_FOCUS_PAGES, before giving up.
   // Resolved only while this screen is focused, and the param is cleared on this
   // screen's own route: the global router.setParams writes to whichever route is
   // focused.
@@ -111,11 +134,14 @@ export default function Notifications() {
   );
   const listRef = useRef<FlatList<Notification>>(null);
   const [focusedId, setFocusedId] = useState<number | null>(null);
-  const [refetchedFor, setRefetchedFor] = useState<string | null>(null);
+  const focusSearch = useRef<FocusSearch | null>(null);
+  // Bumped when the refetch settles, to check the list again even if it is unchanged.
+  const [focusCheck, recheckFocus] = useReducer((n: number) => n + 1, 0);
   const isRefetchingForFocus = useRef(false);
-  // refresh is a new function every render; a ref keeps it out of the deps so a
-  // re-render (or returning to the screen) does not resolve the param again.
+  // refresh and loadMore are new functions every render; refs keep them out of the
+  // deps so a re-render (or returning to the screen) does not resolve the param again.
   const refreshRef = useRef(refresh);
+  const loadMoreRef = useRef(loadMore);
   // What a delayed scroll reads, so it targets the item's row at the time it runs.
   const notificationsRef = useRef(allNotifications);
   const focusedIdRef = useRef<number | null>(null);
@@ -124,36 +150,80 @@ export default function Notifications() {
 
   useEffect(() => {
     refreshRef.current = refresh;
+    loadMoreRef.current = loadMore;
     notificationsRef.current = allNotifications;
   });
 
   useEffect(() => {
     if (!isFocused || !focusParam || isLoading || isRefetchingForFocus.current)
       return;
+    const finish = () => {
+      // A later tap on the same notification starts its own search.
+      focusSearch.current = null;
+      clearFocusParam();
+    };
     const id = Number(focusParam);
-    const index = allNotifications.findIndex((note) => note.id === id);
-    if (index === -1) {
-      if (refetchedFor !== focusParam) {
-        isRefetchingForFocus.current = true;
-        refreshRef.current().finally(() => {
-          isRefetchingForFocus.current = false;
-          setRefetchedFor(focusParam);
-        });
-      } else {
-        // A later tap on the same notification gets its own refetch.
-        setRefetchedFor(null);
-        clearFocusParam();
-      }
+    if (allNotifications.some((note) => note.id === id)) {
+      setFocusedId(id);
+      finish();
       return;
     }
-    setFocusedId(id);
-    clearFocusParam();
+
+    let search = focusSearch.current;
+    if (search?.param !== focusParam) {
+      search = {
+        param: focusParam,
+        refreshed: false,
+        pages: 0,
+        awaitingPage: null,
+      };
+      focusSearch.current = search;
+    }
+    if (!search.refreshed) {
+      const refreshing = search;
+      isRefetchingForFocus.current = true;
+      refreshRef.current().finally(() => {
+        isRefetchingForFocus.current = false;
+        refreshing.refreshed = true;
+        recheckFocus();
+      });
+      return;
+    }
+
+    // Wait for the page this search asked for: until its fetch has been seen in flight
+    // and has settled, or the list has grown.
+    const waiting = search.awaitingPage;
+    if (waiting) {
+      if (isFetchingNextPage) {
+        waiting.started = true;
+        return;
+      }
+      if (!waiting.started && serverNotifications.length === waiting.length)
+        return;
+      search.awaitingPage = null;
+    }
+    // A page already on its way (the user scrolled) is checked once it lands.
+    if (isFetchingNextPage) return;
+
+    if (hasMore && search.pages < MAX_FOCUS_PAGES) {
+      search.pages += 1;
+      search.awaitingPage = {
+        length: serverNotifications.length,
+        started: false,
+      };
+      loadMoreRef.current();
+      return;
+    }
+    finish();
   }, [
     isFocused,
     focusParam,
     allNotifications,
+    serverNotifications.length,
     isLoading,
-    refetchedFor,
+    isFetchingNextPage,
+    hasMore,
+    focusCheck,
     clearFocusParam,
   ]);
 
