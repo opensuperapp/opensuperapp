@@ -19,11 +19,12 @@
 # confirm "tap"), confirming POSTs the action and, once the list is
 # refetched, the button reads "Acknowledged by <email>" and is disabled.
 #
-# Needs a signed-in simulator or emulator (see the signed-in suite's
-# README) and a notification seeded for this user with the sre-acknowledge
-# action (confirm "tap", as the push service sends it) and no state,
-# against a backend whose incident API is a local fake. It ACTS on that
-# notification, so never point it at live data. Runs unchanged on iOS and
+# Needs a dev build signed in on a simulator or emulator, a local backend
+# whose incident API is a local fake, and a notification seeded for this
+# user with the sre-acknowledge action (confirm "tap", as the push service
+# sends it) and no state. README.md in this folder has the setup, the seed
+# SQL and the run command. It ACTS on that notification, so never point it
+# at live data. Runs unchanged on iOS and
 # Android; platform blocks cover what differs:
 # - The tab bar (SF Symbol id on iOS, "My Apps" label on Android).
 # - The button's label: on iOS it is the testID'd element's own text; on
@@ -37,17 +38,19 @@
 # opens the LogBox inspector; the optional "Dismiss" closes it and the tab
 # is tapped again. Release builds never show it.
 #
-# NOTIFICATION_ID (optional): the seeded push_notification.id. With it the
-# flow drives that notification's button by testID
-# (notification-action-<id>-acknowledge); without it, the first enabled
-# Acknowledge button.
+# NOTIFICATION_ID (required): the seeded push_notification.id. The flow
+# drives and checks only that notification's button, by testID
+# (notification-action-<id>-acknowledge), so another notification that is
+# already acknowledged cannot make it pass.
 # Self-contained (no common/ subflows) so it runs on its own.
 appId: ${BUNDLE_IDENTIFIER}
 name: signed-in-notification-actions
 tags: [signed-in, notifications]
 env:
-  ACTION_ID: "notification-action-${typeof NOTIFICATION_ID !== 'undefined' ? NOTIFICATION_ID : '[0-9]+'}-acknowledge"
+  ACTION_ID: "notification-action-${typeof NOTIFICATION_ID !== 'undefined' ? NOTIFICATION_ID : 'unset'}-acknowledge"
 ---
+# Fail fast without NOTIFICATION_ID (pass -e NOTIFICATION_ID=<id>).
+- assertTrue: ${typeof NOTIFICATION_ID !== 'undefined' && NOTIFICATION_ID !== ''}
 # Launch without clearing state, so the sign-in survives.
 - launchApp:
     stopApp: true
