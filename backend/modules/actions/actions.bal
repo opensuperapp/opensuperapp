@@ -72,8 +72,9 @@ public isolated function toNotificationActions(string? rawActions, map<ActionSta
         log:printWarn("Ignoring unreadable notification actions", actions);
         return [];
     }
-    return from ActionDefinition action in actions
-        select {
+    NotificationAction[] views = [];
+    foreach ActionDefinition action in actions {
+        NotificationAction view = {
             id: action.id,
             kind: action.kind,
             label: action.label,
@@ -82,6 +83,19 @@ public isolated function toNotificationActions(string? rawActions, map<ActionSta
             expiresAt: action?.expiresAt,
             state: states[action.id]
         };
+        // Passed through as stored, including values this backend does not know: the app decides.
+        // A non-string style only affects looks, so it is ignored rather than dropping the action.
+        json style = action?.style;
+        if style is string {
+            view.style = style;
+        }
+        string? confirm = action?.confirm;
+        if confirm is string {
+            view.confirm = confirm;
+        }
+        views.push(view);
+    }
+    return views;
 }
 
 # Performs a server action of a notification the caller is a recipient of.

@@ -67,6 +67,15 @@ server-only `payload`, each with its `state` (`null` until somebody acts) from
 `push_notification_action_state` (migration 004). An action is shared by every recipient: the first
 one to act closes it for everyone.
 
+Each action may also carry `style` (how the button is drawn: `primary`, `secondary`, `destructive`
+or `plain`) and `confirm` (how the tap is confirmed before acting: `none`, `tap` or `auth`). Both
+are optional strings, returned exactly as stored, values this backend does not know included: the
+app decides how to treat them (absent means `secondary` and `none`). They are omitted from the
+response when the stored action has none. A `style` that is not a string (or `null`) is ignored and
+omitted; an action whose `confirm` is not a string is dropped, so a confirmation is never silently
+lost. Confirmation is a client concern: `POST` does
+not look at either field.
+
 `POST /user/notifications/{id}/actions/{actionId}` (no body) returns the `ActionState`
 `{actionId, status, actedBy, actedAt, result}`:
 

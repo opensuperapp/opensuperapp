@@ -386,3 +386,37 @@ function testCompletionNeedsTheCurrentClaim() returns error? {
     test:assertTrue(check store.completeState(1, "acknowledge", claim, "done", ()));
     test:assertFalse(check store.completeState(1, "acknowledge", claim, "failed", ()), "no longer pending");
 }
+
+const string STYLED_ACTIONS = string `[
+    {"id": "acknowledge", "kind": "server", "label": "Acknowledge", "type": "test-ok", "style": "primary",
+        "confirm": "tap", "payload": {"incidentId": "INC-0001"}},
+    {"id": "silence", "kind": "server", "label": "Silence", "type": "test-ok", "style": "sparkly",
+        "confirm": "retina-scan"},
+    {"id": "open", "kind": "route", "label": "Open", "target": {"microAppId": "incident-app"}, "confirm": "auth"},
+    {"id": "plain", "kind": "route", "label": "Plain", "target": {"microAppId": "incident-app"}},
+    {"id": "bad", "kind": "server", "label": "Bad", "type": "test-ok", "confirm": true},
+    {"id": "odd", "kind": "server", "label": "Odd", "type": "test-ok", "style": 5, "confirm": "tap"},
+    {"id": "nil", "kind": "server", "label": "Nil", "type": "test-ok", "style": null}
+]`;
+
+@test:Config
+function testNotificationActionsPassStyleAndConfirmThrough() {
+    NotificationAction[] views = toNotificationActions(STYLED_ACTIONS, {});
+    test:assertEquals(views.length(), 6, "only the action whose confirm is not a string is dropped");
+    test:assertFalse(views.some(v => v.id == "bad"), "a non-string confirm drops the action, never unconfirmed");
+    test:assertEquals(views[0], {id: "acknowledge", kind: "server", label: "Acknowledge", 'type: "test-ok",
+        target: (), expiresAt: (), style: "primary", confirm: "tap", state: ()});
+    test:assertEquals(views[1].style, "sparkly", "unknown styles pass through");
+    test:assertEquals(views[1].confirm, "retina-scan", "unknown confirmations pass through");
+    test:assertEquals(views[2].confirm, "auth");
+    test:assertFalse(views[2].hasKey("style"));
+
+    map<json> plain = <map<json>>views[3].toJson();
+    test:assertFalse(plain.hasKey("style"), "an absent style stays absent");
+    test:assertFalse(plain.hasKey("confirm"), "an absent confirm stays absent");
+
+    test:assertEquals(views[4], {id: "odd", kind: "server", label: "Odd", 'type: "test-ok", target: (),
+        expiresAt: (), confirm: "tap", state: ()}, "a non-string style is ignored and the action kept");
+    test:assertFalse((<map<json>>views[5].toJson()).hasKey("style"), "a null style is omitted");
+    test:assertFalse(views.toJsonString().includes("payload"), "payload must never reach the app");
+}

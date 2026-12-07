@@ -53,6 +53,11 @@ public type ActionDefinition record {
     RouteTarget? target?;
     # RFC 3339 instant after which the action can no longer be performed
     string? expiresAt?;
+    # How the app draws the button (e.g. `primary`, `destructive`). Passed through when it is a
+    # string; any other value is ignored, as if absent.
+    json style?;
+    # How the app confirms the tap before acting (e.g. `none`, `tap`). Passed through as stored.
+    string confirm?;
 };
 
 # Outcome of a server action on a notification, shared by every recipient.
@@ -83,6 +88,10 @@ public type NotificationAction record {|
     RouteTarget? target;
     # RFC 3339 instant after which the action can no longer be performed
     string? expiresAt;
+    # How the app draws the button, as stored; absent when the definition has none
+    string style?;
+    # How the app confirms the tap before acting, as stored; absent when the definition has none
+    string confirm?;
     # Outcome, or nil when nobody has acted yet
     ActionState? state;
 |};
