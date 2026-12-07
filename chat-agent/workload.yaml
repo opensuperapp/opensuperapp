@@ -1,0 +1,12 @@
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: superapp-ai-chat
+endpoints:
+- name: default-endpoint
+  displayName: Default Endpoint
+  port: 8000
+  type: HTTP
+  basePath: /
+  visibility:
+  - external
+  schemaFile: openapi.yaml
