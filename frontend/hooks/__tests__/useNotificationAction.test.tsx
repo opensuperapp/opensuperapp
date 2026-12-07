@@ -227,6 +227,60 @@ describe("useNotificationAction", () => {
     expect(list.pages[1]).toEqual(cachedList().pages[1]);
   });
 
+  /** cachedList() with notification 42's acknowledge already in `status`. */
+  const cachedWith = (status: string) => {
+    const list = cachedList();
+    list.pages[0].notifications[0].actions[0].state = {
+      status,
+      actedBy: "user-2",
+      actedAt: "2026-01-01T00:01:00Z",
+      result: null,
+    } as never;
+    return list;
+  };
+
+  // A late answer is older than a final state a refresh cached meanwhile.
+  it.each([
+    ["done", "failed", ok("failed")],
+    ["expired", "failed", ok("failed")],
+    ["done", "pending", conflict()],
+    ["expired", "done", ok("done")],
+  ])("keeps a cached %s over a later %s answer", async (cached, _answer, response) => {
+    if (response instanceof Error) mockApiRequest.mockRejectedValue(response);
+    else mockApiRequest.mockResolvedValue(response);
+    await mount(42);
+
+    await act(async () => {
+      await hook.perform("acknowledge");
+    });
+
+    const [, updater] = mockSetQueryData.mock.calls[0];
+    const before = cachedWith(cached);
+    const after = updater(before);
+    expect(after.pages[0].notifications[0].actions[0].state).toEqual(
+      before.pages[0].notifications[0].actions[0].state
+    );
+    expect(mockInvalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["failed", "done"],
+    ["pending", "done"],
+    ["pending", "failed"],
+  ])("replaces a cached %s with a %s answer", async (cached, answer) => {
+    mockApiRequest.mockResolvedValue(ok(answer));
+    await mount(42);
+
+    await act(async () => {
+      await hook.perform("acknowledge");
+    });
+
+    const [, updater] = mockSetQueryData.mock.calls[0];
+    expect(updater(cachedWith(cached)).pages[0].notifications[0].actions[0].state.status).toBe(
+      answer
+    );
+  });
+
   it("leaves an empty cache empty", async () => {
     mockApiRequest.mockResolvedValue(ok("done"));
     await mount();

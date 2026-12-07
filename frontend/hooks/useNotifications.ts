@@ -17,7 +17,8 @@ import { BASE_URL, NOTIFICATIONS_QUERY_KEY } from "@/constants/Constants";
 import { useNotificationsContext } from "@/context/NotificationsContext";
 import { selectIsSignedIn } from "@/context/slices/authSlice";
 import { apiRequest } from "@/utils/requestHandler";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
+import { useIsFocused } from "expo-router/react-navigation";
 import { useCallback, useMemo } from "react";
 import { useSelector } from "react-redux";
 
@@ -91,9 +92,21 @@ export interface NotificationResponse {
 // Number of notifications to fetch per page
 export const NOTIFICATIONS_PER_PAGE = 20;
 
+/** How often the list is refetched while an action in it is `pending`. */
+export const PENDING_ACTION_REFETCH_MS = 4000;
+
+/** Whether any loaded notification has an action someone is taking right now. */
+const hasPendingAction = (data: InfiniteData<NotificationResponse | undefined> | undefined) =>
+  !!data?.pages.some((page) =>
+    page?.notifications.some((note) =>
+      note.actions?.some((action) => action.state?.status === "pending")
+    )
+  );
+
 export const useNotifications = () => {
   const isSignedIn = useSelector(selectIsSignedIn);
   const { lastOpenedAt, markAsRead } = useNotificationsContext();
+  const isFocused = useIsFocused();
 
   const fetchNotifications = useCallback(
     async ({
@@ -137,6 +150,12 @@ export const useNotifications = () => {
     // Not gated on a token in Redux: a session restored while degraded has none, and
     // this query, refetched on every return to the foreground, is what retries it.
     enabled: isSignedIn,
+    // A `pending` action is someone's tap in flight; the list is refetched until it
+    // settles, so its spinner doesn't outlive it. Only while the screen using this is
+    // focused, and it stops once nothing is pending: the backend reports a `pending`
+    // older than its stale limit as `failed`. A refetch reloads every loaded page.
+    refetchInterval: (query) =>
+      isFocused && hasPendingAction(query.state.data) ? PENDING_ACTION_REFETCH_MS : false,
   });
 
   const notifications = useMemo(() => {

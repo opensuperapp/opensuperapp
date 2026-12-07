@@ -62,7 +62,16 @@ const toActionState = (body: unknown): NotificationActionState | null => {
   };
 };
 
-/** Writes the server's answer into the cached notifications list, where the button reads it. */
+/** `done` and `expired` close an action on the server for good; nothing replaces them. */
+const isFinal = (state: NotificationActionState | null | undefined) =>
+  state?.status === "done" || state?.status === "expired";
+
+/**
+ * Writes the server's answer into the cached notifications list, where the button reads it.
+ * A cached `done` or `expired` is kept: the server never leaves either, so an answer that
+ * disagrees is older than it (say a `failed` that landed after a refresh showed someone
+ * else's `done`).
+ */
 const writeActionState = (
   queryClient: QueryClient,
   notificationId: number,
@@ -84,7 +93,9 @@ const writeActionState = (
                   : {
                       ...note,
                       actions: note.actions.map((action) =>
-                        action.id === actionId ? { ...action, state } : action
+                        action.id === actionId && !isFinal(action.state)
+                          ? { ...action, state }
+                          : action
                       ),
                     }
               ),
