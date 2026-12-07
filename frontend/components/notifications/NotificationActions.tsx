@@ -119,7 +119,8 @@ export const getActionView = (
   if (status === "done") {
     return { phase: "done", label: doneLabel(action), disabled: true, busy: false };
   }
-  if (status === "expired" || (status === null && isPast(action.expiresAt, now))) {
+  // Past expiry the backend records any attempt, a retry of a failed one included, as expired.
+  if (status === "expired" || isPast(action.expiresAt, now)) {
     return { phase: "expired", label: "Expired", disabled: true, busy: false };
   }
   if (status === "failed") {
@@ -144,6 +145,18 @@ export const getActionView = (
     errorText: localError,
   };
 };
+
+/**
+ * A route action's button. It never reaches the backend, so only its expiresAt can
+ * close it; past that it reads Expired like a server action.
+ */
+export const getRouteActionView = (
+  action: NotificationAction,
+  now = Date.now()
+): ActionView =>
+  isPast(action.expiresAt, now)
+    ? { phase: "expired", label: "Expired", disabled: true, busy: false }
+    : { phase: "idle", label: action.label, disabled: false, busy: false };
 
 const toLaunchData = (value: unknown): string | undefined => {
   if (typeof value === "string") return value;
@@ -225,12 +238,7 @@ export function NotificationActions({ notification }: Props) {
     action,
     view:
       action.kind === "route"
-        ? ({
-            phase: "idle",
-            label: action.label,
-            disabled: false,
-            busy: false,
-          } satisfies ActionView)
+        ? getRouteActionView(action, now)
         : getActionView(action, {
             inFlight: inFlightActionId === action.id,
             localError:

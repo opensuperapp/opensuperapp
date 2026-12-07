@@ -20,6 +20,7 @@ import {
   actionVariant,
   FAILED_FALLBACK_MESSAGE,
   getActionView,
+  getRouteActionView,
   NotificationActions,
 } from "@/components/notifications/NotificationActions";
 import { themes } from "@/constants/brand";
@@ -100,12 +101,16 @@ const state = (
   result,
 });
 
-const route = (target: NotificationAction["target"]): NotificationAction => ({
+const route = (
+  target: NotificationAction["target"],
+  extra: Partial<NotificationAction> = {}
+): NotificationAction => ({
   id: "open",
   kind: "route",
   label: "Open",
   target,
   state: null,
+  ...extra,
 });
 
 const TITLE = "INC-0001: checkout latency";
@@ -239,8 +244,23 @@ describe("getActionView", () => {
     expect(getActionView(acknowledge(null, { expiresAt }), { now: NOW }).phase).toBe("expired");
   });
 
-  it("an unparseable expiresAt does not override a backend status", () => {
-    expect(getActionView(acknowledge(state("failed"), { expiresAt: "soon" }), { now: NOW }).phase).toBe("failed");
+  // The backend records a retry after expiry as expired without running the handler.
+  it.each([PAST, "soon"])("failed with expiresAt %p passed: Expired, no retry", (expiresAt) => {
+    const action = acknowledge(state("failed", { error: "incident API unavailable" }), { expiresAt });
+    expect(getActionView(action, { localError: "offline", now: NOW })).toEqual({
+      phase: "expired",
+      label: "Expired",
+      disabled: true,
+      busy: false,
+    });
+  });
+
+  it("failed with expiresAt ahead: still enabled to retry", () => {
+    expect(getActionView(acknowledge(state("failed"), { expiresAt: FUTURE }), { now: NOW }).phase).toBe("failed");
+  });
+
+  it("pending outranks a past expiresAt", () => {
+    expect(getActionView(acknowledge(state("pending"), { expiresAt: PAST }), { now: NOW }).phase).toBe("pending");
   });
 
   it("a local error shows under an enabled button", () => {
@@ -317,6 +337,7 @@ describe("NotificationActions", () => {
   it.each([
     ["state expired", acknowledge(state("expired"))],
     ["expiresAt in the past", acknowledge(null, { expiresAt: PAST })],
+    ["failed, expiresAt in the past", acknowledge(state("failed", { error: "incident API unavailable" }), { expiresAt: PAST })],
   ])("%s: disabled, Expired", (_, action) => {
     render([action]);
 
@@ -324,6 +345,7 @@ describe("NotificationActions", () => {
     expect(button("acknowledge").props.accessibilityLabel).toBe("Acknowledge, Expired");
     expect(button("acknowledge").props.accessibilityState.disabled).toBe(true);
     expect(button("acknowledge").props.disabled).toBe(true);
+    expect(errorText("acknowledge")).toBe("");
   });
 
   it("an idle or failed button's accessibility label is just the action", () => {
@@ -473,6 +495,38 @@ describe("NotificationActions", () => {
 
       expect(mockRouter.push).not.toHaveBeenCalled();
       expect(alert).toHaveBeenCalledWith("App not available", expect.any(String));
+    });
+
+    // Route actions never reach the backend, so the app is what holds them to expiresAt.
+    it.each([PAST, "soon"])("expiresAt %p passed: disabled, Expired", (expiresAt) => {
+      mockApps = [events];
+      render([route({ microAppId: APP_ID }, { expiresAt })]);
+
+      expect(buttonText("open")).toBe("Expired");
+      expect(button("open").props.accessibilityLabel).toBe("Open, Expired");
+      expect(button("open").props.disabled).toBe(true);
+    });
+
+    it("expiresAt ahead: enabled and opens the micro app", () => {
+      mockApps = [events];
+      render([route({ microAppId: APP_ID }, { expiresAt: FUTURE })]);
+
+      expect(buttonText("open")).toBe("Open");
+      expect(button("open").props.disabled).toBe(false);
+      act(() => {
+        button("open").props.onPress();
+      });
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
+    });
+
+    it("getRouteActionView: idle without an expiry, expired past it", () => {
+      expect(getRouteActionView(route({ microAppId: APP_ID }), NOW)).toEqual({
+        phase: "idle",
+        label: "Open",
+        disabled: false,
+        busy: false,
+      });
+      expect(getRouteActionView(route({ microAppId: APP_ID }, { expiresAt: PAST }), NOW).phase).toBe("expired");
     });
   });
 
