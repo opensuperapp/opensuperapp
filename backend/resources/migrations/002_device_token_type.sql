@@ -29,5 +29,3 @@
 ALTER TABLE device_token
     -- Provider the token belongs to; NULL for a token registered before token types
     ADD COLUMN token_type ENUM('fcm', 'apns') NULL DEFAULT NULL AFTER fcm_token;
-
-INSERT INTO schema_version (version) VALUES (2);

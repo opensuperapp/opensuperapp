@@ -20,8 +20,6 @@
 -- notification has no actions. Shape: a JSON array of
 --   {"id", "kind": "server"|"route", "label", "type"?, "payload"?, "target"?, "expiresAt"?}
 -- payload is server-only input for the action handler and is never returned to the app.
--- Rollback: ALTER TABLE push_notification DROP COLUMN actions; DELETE FROM schema_version WHERE version = 3;
+-- Rollback: ALTER TABLE push_notification DROP COLUMN actions;
 ALTER TABLE push_notification
     ADD COLUMN actions JSON NULL DEFAULT NULL AFTER message;
-
-INSERT INTO schema_version (version) VALUES (3);

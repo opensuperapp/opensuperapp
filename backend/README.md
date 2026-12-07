@@ -93,11 +93,9 @@ each script is run by hand, in number order.
 - Every later change is a new file named `NNN_short_description.sql`, the next unused number.
   If two open PRs pick the same number, the one that merges second renumbers its file.
 - A merged migration is never edited. Fix it with a new migration.
-- Every migration ends by recording itself: `INSERT INTO schema_version (version) VALUES (N);`
 - A PR that adds a migration says in its description to run it on each environment before
   deploying the backend that depends on it.
 
-To see which migrations a database is missing, compare `SELECT MAX(version) FROM schema_version;`
-with the highest file number here.
+To see whether a database has a migration, check for the table or column that migration adds.
 
 ---

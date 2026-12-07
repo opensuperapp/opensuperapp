@@ -20,7 +20,7 @@
 -- action for everyone and later taps read the same outcome. The row is inserted as 'pending'
 -- before the handler runs, then updated to 'done' or 'failed'; 'expired' records a tap after the
 -- action's expiresAt.
--- Rollback: DROP TABLE push_notification_action_state; DELETE FROM schema_version WHERE version = 4;
+-- Rollback: DROP TABLE push_notification_action_state;
 CREATE TABLE push_notification_action_state (
     id INT NOT NULL AUTO_INCREMENT,
     notification_id INT NOT NULL,
@@ -37,5 +37,3 @@ CREATE TABLE push_notification_action_state (
     CONSTRAINT fk_action_state_notification FOREIGN KEY (notification_id)
         REFERENCES push_notification (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
-INSERT INTO schema_version (version) VALUES (4);
