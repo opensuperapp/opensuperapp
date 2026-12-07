@@ -88,6 +88,8 @@ public isolated function toNotificationActions(string? rawActions, map<ActionSta
 #
 # The first recipient to act closes the action for everyone: a `pending` row is claimed before
 # the handler runs, `done` and `expired` are final, and only a `failed` action can be retried.
+# The outcome is recorded only while this caller's claim still owns the row: if the handler ran
+# past `staleSeconds` and another caller took the action over, this run's outcome is dropped.
 #
 # + store - Action state persistence
 # + notificationId - ID of the notification
@@ -95,7 +97,7 @@ public isolated function toNotificationActions(string? rawActions, map<ActionSta
 # + actionId - ID of the action to perform
 # + caller - The user performing the action
 # + registry - Handlers by type
-# + now - Current time, for the expiry check
+# + now - Current time, for the expiry check and the time of the claim
 # + staleSeconds - Age after which a `pending` state is treated like `failed`
 # + return - Classification and state, or an error on a storage or data failure
 public isolated function performAction(ActionStateStore store, int notificationId, string? rawActions,
@@ -119,6 +121,8 @@ public isolated function performAction(ActionStateStore store, int notificationI
 
     boolean expired = isExpired(action?.expiresAt, now);
     ActionStatus claimStatus = expired ? "expired" : "pending";
+    // Whole seconds, the precision `acted_at` is stored at, so the claim matches the row exactly.
+    Claim claim = {actedBy: caller.userId, actedAt: now[0]};
 
     boolean claimed = false;
     foreach int _ in 0 ..< MAX_CLAIM_ATTEMPTS {
@@ -129,11 +133,11 @@ public isolated function performAction(ActionStateStore store, int notificationI
             }
         }
         if existing is () {
-            claimed = check store.insertState(notificationId, actionId, claimStatus, caller.userId);
+            claimed = check store.insertState(notificationId, actionId, claimStatus, claim);
         } else if existing.status == "pending" {
             // A fresh pending is another tap in flight; only a stale one, whose handler run never
             // recorded an outcome, may be taken over.
-            claimed = check store.reclaimStalePending(notificationId, actionId, claimStatus, caller.userId,
+            claimed = check store.reclaimStalePending(notificationId, actionId, claimStatus, claim,
                     staleSeconds);
             if !claimed {
                 ActionState? current = check store.getState(notificationId, actionId);
@@ -143,7 +147,7 @@ public isolated function performAction(ActionStateStore store, int notificationI
                 continue;
             }
         } else {
-            claimed = check store.reclaimFailed(notificationId, actionId, claimStatus, caller.userId);
+            claimed = check store.reclaimFailed(notificationId, actionId, claimStatus, claim);
         }
         if claimed {
             break;
@@ -162,7 +166,14 @@ public isolated function performAction(ActionStateStore store, int notificationI
             payload: toPayload(action?.payload),
             caller
         });
-        check store.completeState(notificationId, actionId, outcome.status, outcome.result);
+        boolean recorded = check store.completeState(notificationId, actionId, claim, outcome.status,
+                outcome.result);
+        if !recorded {
+            // This run outlived `staleSeconds` and another caller took the action over; its outcome
+            // stands and this one is dropped. Return what is stored now.
+            log:printWarn("Dropping the outcome of a superseded action run", notificationId = notificationId,
+                    actionId = actionId, status = outcome.status);
+        }
     }
 
     ActionState? state = check store.getState(notificationId, actionId);

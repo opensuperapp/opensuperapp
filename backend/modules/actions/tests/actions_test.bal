@@ -85,8 +85,18 @@ isolated class MemoryStore {
         }
     }
 
+    # Marks a `pending` state as stale, as if its handler run had outlived `staleSeconds`.
+    #
+    # + notificationId - Notification ID
+    # + actionId - Action ID
+    isolated function markStale(int notificationId, string actionId) {
+        lock {
+            self.stale[stateKey(notificationId, actionId)] = true;
+        }
+    }
+
     public isolated function insertState(int notificationId, string actionId, ActionStatus status,
-            string actedBy) returns boolean|error {
+            Claim claim) returns boolean|error {
         lock {
             string key = stateKey(notificationId, actionId);
             if self.loseNextInsert {
@@ -98,26 +108,26 @@ isolated class MemoryStore {
             if self.states.hasKey(key) {
                 return false;
             }
-            self.states[key] = {actionId, status, actedBy, actedAt: "2026-12-03T10:00:00Z", result: ()};
+            self.states[key] = {actionId, status, actedBy: claim.actedBy, actedAt: claimTime(claim), result: ()};
             return true;
         }
     }
 
     public isolated function reclaimFailed(int notificationId, string actionId, ActionStatus status,
-            string actedBy) returns boolean|error {
+            Claim claim) returns boolean|error {
         lock {
             string key = stateKey(notificationId, actionId);
             ActionState? existing = self.states[key];
             if existing is () || existing.status != "failed" {
                 return false;
             }
-            self.states[key] = {actionId, status, actedBy, actedAt: "2026-12-03T10:05:00Z", result: ()};
+            self.states[key] = {actionId, status, actedBy: claim.actedBy, actedAt: claimTime(claim), result: ()};
             return true;
         }
     }
 
     public isolated function reclaimStalePending(int notificationId, string actionId, ActionStatus status,
-            string actedBy, int staleSeconds) returns boolean|error {
+            Claim claim, int staleSeconds) returns boolean|error {
         lock {
             string key = stateKey(notificationId, actionId);
             ActionState? existing = self.states[key];
@@ -125,24 +135,28 @@ isolated class MemoryStore {
                 return false;
             }
             _ = self.stale.remove(key);
-            self.states[key] = {actionId, status, actedBy, actedAt: "2026-12-03T10:05:00Z", result: ()};
+            self.states[key] = {actionId, status, actedBy: claim.actedBy, actedAt: claimTime(claim), result: ()};
             return true;
         }
     }
 
-    public isolated function completeState(int notificationId, string actionId, HandlerStatus status,
-            json result) returns error? {
+    public isolated function completeState(int notificationId, string actionId, Claim claim,
+            HandlerStatus status, json result) returns boolean|error {
         lock {
             string key = stateKey(notificationId, actionId);
             ActionState? existing = self.states[key];
-            if existing is () || existing.status != "pending" {
-                return error("not pending");
+            if existing is () || existing.status != "pending" || existing.actedBy != claim.actedBy
+                    || existing.actedAt != claimTime(claim) {
+                return false;
             }
             existing.status = status;
             existing.result = result.clone();
+            return true;
         }
     }
 }
+
+isolated function claimTime(Claim claim) returns string => time:utcToString([claim.actedAt, 0]);
 
 isolated function stateKey(int notificationId, string actionId) returns string =>
     string `${notificationId}/${actionId}`;
@@ -335,4 +349,40 @@ function testConcurrentStaleReclaimersOneWins() returns error? {
         // The loser either saw the winner's claim in flight (409) or its finished outcome (200).
         test:assertTrue(r.code == "conflict" || (r.code == "ok" && r.state == settled));
     }
+}
+
+@test:Config
+function testLateCompletionAfterTakeoverIsDropped() returns error? {
+    final MemoryStore store = new;
+    final time:Utc later = time:utcAddSeconds(testNow, 300);
+    // Alice's run outlives the stale window: bob takes the action over and finishes first, then
+    // alice's handler returns.
+    ActionHandler slowHandler = isolated function(ActionContext context) returns HandlerOutcome|error {
+        store.markStale(context.notificationId, context.actionId);
+        PerformResult takeover = check performAction(store, context.notificationId, ACTIONS, context.actionId, bob,
+                okHandlers, later);
+        test:assertEquals((<ActionState>takeover.state).status, "done");
+        return {status: "failed", result: {"error": "late"}};
+    };
+
+    PerformResult result = check performAction(store, 1, ACTIONS, "acknowledge", alice, {"test-ok": slowHandler},
+            testNow);
+    ActionState bobsOutcome = {actionId: "acknowledge", status: "done", actedBy: bob.userId,
+        actedAt: "2026-12-03T10:05:00Z", result: {acknowledgedBy: "bob@example.com", incidentId: "INC-0001"}};
+    test:assertEquals(result.code, "ok", "the superseded run is not an error");
+    test:assertEquals(result.state, bobsOutcome, "the superseded run returns the stored outcome");
+    test:assertEquals(check store.getState(1, "acknowledge"), bobsOutcome, "the reclaimer's outcome stands");
+}
+
+@test:Config
+function testCompletionNeedsTheCurrentClaim() returns error? {
+    MemoryStore store = new;
+    Claim claim = {actedBy: alice.userId, actedAt: testNow[0]};
+    test:assertTrue(check store.insertState(1, "acknowledge", "pending", claim));
+    test:assertFalse(check store.completeState(1, "acknowledge", {actedBy: bob.userId, actedAt: testNow[0]},
+            "done", ()), "another user's claim");
+    test:assertFalse(check store.completeState(1, "acknowledge", {actedBy: alice.userId, actedAt: testNow[0] - 1},
+            "done", ()), "an earlier claim by the same user");
+    test:assertTrue(check store.completeState(1, "acknowledge", claim, "done", ()));
+    test:assertFalse(check store.completeState(1, "acknowledge", claim, "failed", ()), "no longer pending");
 }

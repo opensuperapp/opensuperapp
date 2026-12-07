@@ -413,9 +413,9 @@ public isolated class ActionStateDbStore {
     }
 
     public isolated function insertState(int notificationId, string actionId, actions:ActionStatus status,
-            string actedBy) returns boolean|error {
-        sql:ExecutionResult|sql:Error result =
-            databaseClient->execute(insertActionStateQuery(notificationId, actionId, status, actedBy));
+            actions:Claim claim) returns boolean|error {
+        sql:ExecutionResult|sql:Error result = databaseClient->execute(
+                insertActionStateQuery(notificationId, actionId, status, claim.actedBy, toTimestamp(claim)));
         if result is sql:DatabaseError && result.detail().errorCode == MYSQL_DUPLICATE_KEY {
             return false;
         }
@@ -426,26 +426,32 @@ public isolated class ActionStateDbStore {
     }
 
     public isolated function reclaimFailed(int notificationId, string actionId, actions:ActionStatus status,
-            string actedBy) returns boolean|error {
+            actions:Claim claim) returns boolean|error {
         sql:ExecutionResult result = check databaseClient->execute(
-                reclaimFailedActionStateQuery(notificationId, actionId, status, actedBy));
+                reclaimFailedActionStateQuery(notificationId, actionId, status, claim.actedBy, toTimestamp(claim)));
         return result.affectedRowCount == 1;
     }
 
     public isolated function reclaimStalePending(int notificationId, string actionId,
-            actions:ActionStatus status, string actedBy, int staleSeconds) returns boolean|error {
-        sql:ExecutionResult result = check databaseClient->execute(
-                reclaimStalePendingActionStateQuery(notificationId, actionId, status, actedBy, staleSeconds));
+            actions:ActionStatus status, actions:Claim claim, int staleSeconds) returns boolean|error {
+        sql:ExecutionResult result = check databaseClient->execute(reclaimStalePendingActionStateQuery(
+                notificationId, actionId, status, claim.actedBy, toTimestamp(claim), staleSeconds));
         return result.affectedRowCount == 1;
     }
 
-    public isolated function completeState(int notificationId, string actionId, actions:HandlerStatus status,
-            json result) returns error? {
-        sql:ExecutionResult updated = check databaseClient->execute(
-                completeActionStateQuery(notificationId, actionId, status, result.toJsonString()));
-        if updated.affectedRowCount != 1 {
-            return error("Action state was not pending when its outcome was recorded",
-                    notificationId = notificationId, actionId = actionId);
-        }
+    public isolated function completeState(int notificationId, string actionId, actions:Claim claim,
+            actions:HandlerStatus status, json result) returns boolean|error {
+        sql:ExecutionResult updated = check databaseClient->execute(completeActionStateQuery(notificationId,
+                actionId, claim.actedBy, claim.actedAt, status, result.toJsonString()));
+        return updated.affectedRowCount == 1;
     }
 }
+
+# Formats a claim's time as a MySQL `TIMESTAMP` literal with an explicit UTC offset, so the stored
+# instant is exact whatever the session time zone (no DST ambiguity in the conversion).
+#
+# + claim - The claim
+# + return - The literal, e.g. `2026-12-07T10:00:00+00:00`
+isolated function toTimestamp(actions:Claim claim) returns string =>
+    // `utcToString` of a whole second is `YYYY-MM-DDTHH:MM:SSZ`; MySQL wants the offset as `+00:00`.
+    time:utcToString([claim.actedAt, 0]).substring(0, 19) + "+00:00";
