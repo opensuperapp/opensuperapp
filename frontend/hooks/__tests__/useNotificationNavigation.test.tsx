@@ -545,4 +545,92 @@ describe("useNotificationNavigation", () => {
       expectOpenedNotifications();
     });
   });
+
+  describe("server notification (notificationId)", () => {
+    // Notifications opens on the named item, for the screen to scroll to and highlight.
+    const expectOpenedNotificationsOn = (id: string) => {
+      expect(mockRouter.navigate.mock.calls).toEqual([[ScreenPaths.MY_APPS]]);
+      expect(mockRouter.push.mock.calls).toEqual([
+        [{ pathname: ScreenPaths.NOTIFICATIONS, params: { notificationId: id } }],
+      ]);
+    };
+
+    it("warm: opens Notifications on the named notification (Android shape)", async () => {
+      await render();
+
+      await deliver(androidMicroAppTap("s-1", { notificationId: "42", incident_id: "INC-0001" }));
+
+      expectOpenedNotificationsOn("42");
+    });
+
+    it("warm: reads notificationId from the APNs payload (iOS shape)", async () => {
+      await render();
+
+      await deliver(iosMicroAppTap("s-1", { notificationId: "42" }));
+
+      expectOpenedNotificationsOn("42");
+    });
+
+    // A micro app named too makes the tap wait for the apps list; when none arrives it
+    // still lands on the named item.
+    it("with microAppId too: waits for the apps list, then opens on the named notification", async () => {
+      jest.useFakeTimers();
+      await render();
+
+      await deliver(androidMicroAppTap("s-1", { notificationId: "42", microAppId: APP_ID }));
+      await act(async () => {
+        jest.advanceTimersByTime(APPS_LIST_WAIT_MS - 1);
+      });
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+      expect(mockRouter.push).not.toHaveBeenCalled();
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+
+      expectOpenedNotificationsOn("42");
+    });
+
+    it("cold: opens on the named notification once the startup route settles", async () => {
+      resetStartupRouteForTests();
+      mockLaunchResponse = iosMicroAppTap("s-1", { notificationId: "42" });
+
+      await render();
+      expect(mockRouter.push).not.toHaveBeenCalled();
+
+      await act(async () => {
+        markStartupRouteSettled();
+      });
+
+      expectOpenedNotificationsOn("42");
+      expect(Notifications.clearLastNotificationResponseAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores a malformed notificationId and opens plain Notifications", async () => {
+      await render();
+
+      await deliver(androidMicroAppTap("s-1", { notificationId: "not-a-number" }));
+
+      expectOpenedNotifications();
+    });
+
+    it("with microAppId too: the micro app wins when it can open", async () => {
+      mockApps = [installed()];
+      await render();
+
+      await deliver(androidMicroAppTap("s-1", { notificationId: "42", microAppId: APP_ID }));
+
+      expect(mockRouter.push.mock.calls).toEqual(OPEN_EVENTS(undefined));
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+    });
+
+    it("with microAppId too: falls back to Notifications on the named notification", async () => {
+      mockApps = [installed("not-downloaded")];
+      await render();
+
+      await deliver(androidMicroAppTap("s-1", { notificationId: "42", microAppId: APP_ID }));
+
+      expectOpenedNotificationsOn("42");
+    });
+  });
 });

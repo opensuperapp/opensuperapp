@@ -1,0 +1,167 @@
+# Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Actionable notification: Notifications shows the seeded notification's
+# Acknowledge button; tapping it asks "Acknowledge?" (the action has
+# confirm "tap"), confirming POSTs the action and, from the POST's
+# answer, the button reads "Acknowledged by <email>" and is disabled.
+#
+# Needs a dev build signed in on a simulator or emulator, a local backend
+# whose incident API is a local fake, and a notification seeded for this
+# user with the sre-acknowledge action (confirm "tap", as the push service
+# sends it) and no state. README.md in this folder has the setup, the seed
+# SQL and the run command. It ACTS on that notification, so never point it
+# at live data. Runs unchanged on iOS and
+# Android; platform blocks cover what differs:
+# - The tab bar (SF Symbol id on iOS, "My Apps" label on Android).
+# - The button's label: on iOS it is the testID'd element's accessibility
+#   label, which once done is "<action label>, <status>" ("Acknowledge,
+#   Acknowledged by <email>"), so the done check starts with ".*"; on
+#   Android that element only carries an accessibility label and the
+#   visible text is a child, so it is matched with containsDescendants.
+# - The dialog's confirm button: Android's system alert button
+#   (android:id/button1); on iOS the alert's "Acknowledge" inside the alert
+#   titled "Acknowledge?" (childOf). Relative selectors (below/rightOf)
+#   picked the list's pills behind the dialog on both platforms.
+# Dev builds only: a LogBox toast can cover the tab bar, and a tap on it
+# opens the LogBox inspector; the optional "Dismiss" closes it and the tab
+# is tapped again. Release builds never show it.
+#
+# NOTIFICATION_ID (required): the seeded push_notification.id. The flow
+# drives and checks only that notification's button, by testID
+# (notification-action-<id>-acknowledge), so another notification that is
+# already acknowledged cannot make it pass.
+# Self-contained (no common/ subflows) so it runs on its own.
+appId: ${BUNDLE_IDENTIFIER}
+name: signed-in-notification-actions
+tags: [signed-in, notifications]
+env:
+  ACTION_ID: "notification-action-${typeof NOTIFICATION_ID !== 'undefined' ? NOTIFICATION_ID : 'unset'}-acknowledge"
+---
+# Fail fast without NOTIFICATION_ID (pass -e NOTIFICATION_ID=<id>).
+- assertTrue: ${typeof NOTIFICATION_ID !== 'undefined' && NOTIFICATION_ID !== ''}
+# Launch without clearing state, so the sign-in survives.
+- launchApp:
+    stopApp: true
+# My Apps' header bell ("Notifications") opens Notifications.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: {id: "bubble\\.left\\.and\\.bubble\\.right.*"}
+          timeout: 45000
+          label: "Signed in (Chat tab present)"
+      - repeat:
+          times: 3
+          while:
+            notVisible: "Notifications"
+          commands:
+            - tapOn: {id: "square\\.grid\\.3x3.*"}
+            - tapOn: {text: "Dismiss", optional: true}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible: "Chat"
+          timeout: 45000
+          label: "Signed in (Chat tab present)"
+      - repeat:
+          times: 3
+          while:
+            notVisible: "Notifications"
+          commands:
+            - tapOn: "My Apps"
+            - tapOn: {text: "Dismiss", optional: true}
+
+- extendedWaitUntil:
+    visible: "Notifications"
+    timeout: 30000
+- tapOn: "Notifications"
+- extendedWaitUntil:
+    visible: {id: "notifications-list"}
+    timeout: 30000
+# The list is cached for minutes; pull to refresh so the seeded row is there.
+- swipe:
+    start: "50%,35%"
+    end: "50%,80%"
+# Centred, so nothing pinned to the bottom of the screen covers it.
+- scrollUntilVisible:
+    element: {id: "${ACTION_ID}", enabled: true}
+    direction: DOWN
+    centerElement: true
+    timeout: 30000
+- takeScreenshot: si-notification-action-before
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          id: "${ACTION_ID}"
+          enabled: true
+          containsDescendants: [{text: "Acknowledge"}]
+- tapOn: {id: "${ACTION_ID}", enabled: true}
+
+# confirm "tap": a native dialog titled "Acknowledge?" with Cancel and
+# Acknowledge. Nothing is sent until its Acknowledge is tapped.
+- extendedWaitUntil:
+    visible: "Acknowledge\\?"
+    timeout: 10000
+- takeScreenshot: si-notification-action-confirm
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "Acknowledge"
+          childOf: {text: "Acknowledge\\?"}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      # Android may upper-case dialog buttons; the positive button's id is stable.
+      - tapOn: {id: "android:id/button1", text: "(?i)acknowledge"}
+- assertNotVisible: "Acknowledge\\?"
+
+# The POST's answer decides (written into the list cache before the
+# background refetch, which this does not wait for); the app never marks it
+# done by itself. iOS reads the accessibility label "Acknowledge,
+# Acknowledged by <email>", hence the leading ".*".
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: {id: "${ACTION_ID}", text: ".*Acknowledged by .*", enabled: false}
+          timeout: 30000
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "${ACTION_ID}"
+            enabled: false
+            containsDescendants: [{text: "Acknowledged by .*"}]
+          timeout: 30000
+- assertNotVisible: {id: "${ACTION_ID}-error"}
+- takeScreenshot: si-notification-action-after
