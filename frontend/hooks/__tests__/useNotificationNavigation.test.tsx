@@ -571,10 +571,22 @@ describe("useNotificationNavigation", () => {
       expectOpenedNotificationsOn("42");
     });
 
-    it("does not wait for the apps list", async () => {
+    // A micro app named too makes the tap wait for the apps list; when none arrives it
+    // still lands on the named item.
+    it("with microAppId too: waits for the apps list, then opens on the named notification", async () => {
+      jest.useFakeTimers();
       await render();
 
-      await deliver(androidMicroAppTap("s-1", { notificationId: "42" }));
+      await deliver(androidMicroAppTap("s-1", { notificationId: "42", microAppId: APP_ID }));
+      await act(async () => {
+        jest.advanceTimersByTime(APPS_LIST_WAIT_MS - 1);
+      });
+      expect(mockRouter.navigate).not.toHaveBeenCalled();
+      expect(mockRouter.push).not.toHaveBeenCalled();
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
 
       expectOpenedNotificationsOn("42");
     });

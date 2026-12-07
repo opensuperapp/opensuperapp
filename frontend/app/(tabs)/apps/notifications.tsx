@@ -24,12 +24,19 @@ import { useLocalNotifications } from "@/hooks/useLocalNotifications";
 import { Notification, useNotifications } from "@/hooks/useNotifications";
 import { convertToUtc } from "@/utils/date";
 import { useIsFocused } from "expo-router/react-navigation";
-import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import {
+  router,
+  useFocusEffect,
+  useLocalSearchParams,
+  useNavigation,
+} from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, RefreshControl, View } from "react-native";
 
 /** How long the notification a tapped push named stays highlighted. */
 const FOCUS_HIGHLIGHT_MS = 2500;
+/** How many times a failed scroll to that notification is retried. */
+const MAX_SCROLL_RETRIES = 2;
 
 export default function Notifications() {
   const { colors } = useBrandTheme();
@@ -92,46 +99,118 @@ export default function Notifications() {
 
   // Scroll to the notification a push tap named, then highlight it briefly. A push is
   // usually newer than the cached list, so a miss refetches once before giving up.
+  // Resolved only while this screen is focused, and the param is cleared on this
+  // screen's own route: the global router.setParams writes to whichever route is
+  // focused.
+  const navigation = useNavigation<{
+    setParams(params: { notificationId?: string }): void;
+  }>();
+  const clearFocusParam = useCallback(
+    () => navigation.setParams({ notificationId: undefined }),
+    [navigation]
+  );
   const listRef = useRef<FlatList<Notification>>(null);
   const [focusedId, setFocusedId] = useState<number | null>(null);
   const [refetchedFor, setRefetchedFor] = useState<string | null>(null);
   const isRefetchingForFocus = useRef(false);
-  const focusIndex = useRef(0);
+  // refresh is a new function every render; a ref keeps it out of the deps so a
+  // re-render (or returning to the screen) does not resolve the param again.
+  const refreshRef = useRef(refresh);
+  // What a delayed scroll reads, so it targets the item's row at the time it runs.
+  const notificationsRef = useRef(allNotifications);
+  const focusedIdRef = useRef<number | null>(null);
+  const scrollRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRetries = useRef(0);
 
   useEffect(() => {
-    if (!focusParam || isLoading || isRefetchingForFocus.current) return;
+    refreshRef.current = refresh;
+    notificationsRef.current = allNotifications;
+  });
+
+  useEffect(() => {
+    if (!isFocused || !focusParam || isLoading || isRefetchingForFocus.current)
+      return;
     const id = Number(focusParam);
     const index = allNotifications.findIndex((note) => note.id === id);
     if (index === -1) {
       if (refetchedFor !== focusParam) {
         isRefetchingForFocus.current = true;
-        refresh().finally(() => {
+        refreshRef.current().finally(() => {
           isRefetchingForFocus.current = false;
           setRefetchedFor(focusParam);
         });
       } else {
-        router.setParams({ notificationId: undefined });
+        // A later tap on the same notification gets its own refetch.
+        setRefetchedFor(null);
+        clearFocusParam();
       }
       return;
     }
-    focusIndex.current = index;
     setFocusedId(id);
-    router.setParams({ notificationId: undefined });
-  }, [focusParam, allNotifications, isLoading, refetchedFor, refresh]);
+    clearFocusParam();
+  }, [
+    isFocused,
+    focusParam,
+    allNotifications,
+    isLoading,
+    refetchedFor,
+    clearFocusParam,
+  ]);
+
+  // Scrolls to the focused notification's current row, if it is still listed.
+  const scrollToFocused = useCallback(() => {
+    const id = focusedIdRef.current;
+    if (id === null) return;
+    const index = notificationsRef.current.findIndex((note) => note.id === id);
+    if (index === -1) return;
+    listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 });
+  }, []);
+
+  const clearScrollRetry = () => {
+    if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
+    scrollRetry.current = null;
+  };
 
   useEffect(() => {
+    focusedIdRef.current = focusedId;
     if (focusedId === null) return;
-    const index = focusIndex.current;
+    scrollRetries.current = 0;
     // After the list has laid out the rows it just received.
-    const scroll = setTimeout(() => {
-      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 });
-    }, 100);
+    const scroll = setTimeout(scrollToFocused, 100);
     const unhighlight = setTimeout(() => setFocusedId(null), FOCUS_HIGHLIGHT_MS);
     return () => {
       clearTimeout(scroll);
       clearTimeout(unhighlight);
+      clearScrollRetry();
     };
-  }, [focusedId]);
+  }, [focusedId, scrollToFocused]);
+
+  // Rows vary in height, so a row past the rendered window is reached by estimate
+  // first, then exactly; at most MAX_SCROLL_RETRIES times, and only while an item is
+  // focused, so a failing scroll cannot keep pulling the list back.
+  const onScrollToIndexFailed = ({
+    index,
+    averageItemLength,
+  }: {
+    index: number;
+    averageItemLength: number;
+  }) => {
+    if (
+      focusedIdRef.current === null ||
+      scrollRetries.current >= MAX_SCROLL_RETRIES
+    )
+      return;
+    scrollRetries.current += 1;
+    listRef.current?.scrollToOffset({
+      offset: averageItemLength * index,
+      animated: true,
+    });
+    clearScrollRetry();
+    scrollRetry.current = setTimeout(() => {
+      scrollRetry.current = null;
+      scrollToFocused();
+    }, 250);
+  };
 
   const renderItem = ({ item }: { item: Notification }) => {
     const itemTime = convertToUtc(item.createdAt)?.getTime() ?? 0;
@@ -153,21 +232,7 @@ export default function Notifications() {
         data={allNotifications}
         renderItem={renderItem}
         extraData={focusedId}
-        // Rows vary in height, so an index past the rendered window is reached by
-        // estimate first, then exactly.
-        onScrollToIndexFailed={({ index, averageItemLength }) => {
-          listRef.current?.scrollToOffset({
-            offset: averageItemLength * index,
-            animated: true,
-          });
-          setTimeout(() => {
-            listRef.current?.scrollToIndex({
-              index,
-              animated: true,
-              viewPosition: 0.3,
-            });
-          }, 250);
-        }}
+        onScrollToIndexFailed={onScrollToIndexFailed}
         keyExtractor={(item) => item.id.toString()}
         refreshControl={
           <RefreshControl
