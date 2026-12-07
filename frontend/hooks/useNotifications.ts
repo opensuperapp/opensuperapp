@@ -40,7 +40,8 @@ export interface NotificationActionState {
 /** The micro app a route action opens. */
 export interface NotificationActionTarget {
   microAppId: string;
-  launchData?: string | null;
+  /** Any JSON value, as stored; the app stringifies a non-string before launch. */
+  launchData?: unknown;
 }
 
 /** A button a notification offers. A server action's payload never reaches the app. */
@@ -80,7 +81,7 @@ export interface Notification {
   actions?: NotificationAction[];
 }
 
-interface NotificationResponse {
+export interface NotificationResponse {
   notifications: Notification[];
   totalResults: number;
   startIndex: number;
