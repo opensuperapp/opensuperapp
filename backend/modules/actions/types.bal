@@ -53,6 +53,11 @@ public type ActionDefinition record {
     RouteTarget? target?;
     # RFC 3339 instant after which the action can no longer be performed
     string? expiresAt?;
+    # How the app draws the button (e.g. `primary`, `destructive`). Passed through when it is a
+    # string; any other value is ignored, as if absent.
+    json style?;
+    # How the app confirms the tap before acting (e.g. `none`, `tap`). Passed through as stored.
+    string confirm?;
 };
 
 # Outcome of a server action on a notification, shared by every recipient.
@@ -83,8 +88,22 @@ public type NotificationAction record {|
     RouteTarget? target;
     # RFC 3339 instant after which the action can no longer be performed
     string? expiresAt;
+    # How the app draws the button, as stored; absent when the definition has none
+    string style?;
+    # How the app confirms the tap before acting, as stored; absent when the definition has none
+    string confirm?;
     # Outcome, or nil when nobody has acted yet
     ActionState? state;
+|};
+
+# A caller's claim on an action state: the `acted_by` and `acted_at` it wrote. Only the holder of
+# the current claim may record the outcome, so a run whose claim was taken over cannot overwrite
+# the outcome of the run that took it over.
+public type Claim readonly & record {|
+    # UUID of the user who claimed the state
+    string actedBy;
+    # When the state was claimed, in whole seconds since the epoch
+    int actedAt;
 |};
 
 # The user performing an action.
@@ -132,9 +151,9 @@ public type ActionStateStore isolated object {
     # + notificationId - Notification ID
     # + actionId - Action ID
     # + status - Status to record (`pending` or `expired`)
-    # + actedBy - UUID of the user acting
+    # + claim - Claim to record
     # + return - True when inserted, false when another caller already created the row
-    public isolated function insertState(int notificationId, string actionId, ActionStatus status, string actedBy)
+    public isolated function insertState(int notificationId, string actionId, ActionStatus status, Claim claim)
         returns boolean|error;
 
     # Takes over a `failed` state for a retry. Only one concurrent caller can win.
@@ -142,9 +161,9 @@ public type ActionStateStore isolated object {
     # + notificationId - Notification ID
     # + actionId - Action ID
     # + status - Status to move to (`pending` or `expired`)
-    # + actedBy - UUID of the user acting
+    # + claim - Claim to record
     # + return - True when this caller took it over, false when it is no longer `failed`
-    public isolated function reclaimFailed(int notificationId, string actionId, ActionStatus status, string actedBy)
+    public isolated function reclaimFailed(int notificationId, string actionId, ActionStatus status, Claim claim)
         returns boolean|error;
 
     # Takes over a `pending` state that has not been updated for `staleSeconds`, left behind by a
@@ -154,21 +173,23 @@ public type ActionStateStore isolated object {
     # + notificationId - Notification ID
     # + actionId - Action ID
     # + status - Status to move to (`pending` or `expired`)
-    # + actedBy - UUID of the user acting
+    # + claim - Claim to record
     # + staleSeconds - How long a `pending` state must be untouched to count as stale
     # + return - True when this caller took it over, false when it is not a stale `pending`
     public isolated function reclaimStalePending(int notificationId, string actionId, ActionStatus status,
-            string actedBy, int staleSeconds) returns boolean|error;
+            Claim claim, int staleSeconds) returns boolean|error;
 
-    # Records the handler's outcome on a `pending` state.
+    # Records the handler's outcome on a `pending` state, only while it still holds `claim`.
     #
     # + notificationId - Notification ID
     # + actionId - Action ID
+    # + claim - Claim this caller made before running the handler
     # + status - Final status
     # + result - Handler output
-    # + return - An error if the update fails
-    public isolated function completeState(int notificationId, string actionId, HandlerStatus status, json result)
-        returns error?;
+    # + return - True when recorded, false when the state is no longer `pending` under this claim
+    # (another caller took it over), or an error if the update fails
+    public isolated function completeState(int notificationId, string actionId, Claim claim, HandlerStatus status,
+            json result) returns boolean|error;
 };
 
 # HTTP-like classification of a perform attempt.

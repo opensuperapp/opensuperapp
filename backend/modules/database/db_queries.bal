@@ -322,7 +322,7 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
             WHERE
                 (`, usersFilter, `)
             ORDER BY
-                created_at DESC
+                created_at DESC, id DESC
             LIMIT ${itemsPerPage} OFFSET ${startIndex}
         `);
     }
@@ -340,7 +340,7 @@ public isolated function getNotificationsQuery(string[] groups, string userId, i
         WHERE
             (`, rolesFilter, ` OR `, usersFilter, `)
         ORDER BY
-            created_at DESC
+            created_at DESC, id DESC
         LIMIT ${itemsPerPage} OFFSET ${startIndex}
     `);
 }
@@ -417,20 +417,23 @@ isolated function getActionStateQuery(int notificationId, string actionId) retur
 # + actionId - ID of the action
 # + status - Status to record
 # + actedBy - UUID of the user acting
+# + actedAt - Time of the claim, a `TIMESTAMP` literal with a UTC offset
 # + return - Generated query to insert the state
-isolated function insertActionStateQuery(int notificationId, string actionId, string status, string actedBy)
-    returns sql:ParameterizedQuery => `
+isolated function insertActionStateQuery(int notificationId, string actionId, string status, string actedBy,
+        string actedAt) returns sql:ParameterizedQuery => `
     INSERT INTO push_notification_action_state (
         notification_id,
         action_id,
         status,
-        acted_by
+        acted_by,
+        acted_at
     )
     VALUES (
         ${notificationId},
         ${actionId},
         ${status},
-        ${actedBy}
+        ${actedBy},
+        ${actedAt}
     )
 `;
 
@@ -441,14 +444,15 @@ isolated function insertActionStateQuery(int notificationId, string actionId, st
 # + actionId - ID of the action
 # + status - Status to move to
 # + actedBy - UUID of the user acting
+# + actedAt - Time of the claim, a `TIMESTAMP` literal with a UTC offset
 # + return - Generated query to update the state
 isolated function reclaimFailedActionStateQuery(int notificationId, string actionId, string status,
-        string actedBy) returns sql:ParameterizedQuery => `
+        string actedBy, string actedAt) returns sql:ParameterizedQuery => `
     UPDATE push_notification_action_state
     SET
         status = ${status},
         acted_by = ${actedBy},
-        acted_at = CURRENT_TIMESTAMP,
+        acted_at = ${actedAt},
         result = NULL
     WHERE
         notification_id = ${notificationId} AND action_id = ${actionId} AND status = 'failed'
@@ -461,15 +465,16 @@ isolated function reclaimFailedActionStateQuery(int notificationId, string actio
 # + actionId - ID of the action
 # + status - Status to move to
 # + actedBy - UUID of the user acting
+# + actedAt - Time of the claim, a `TIMESTAMP` literal with a UTC offset
 # + staleSeconds - How long the pending state must be untouched
 # + return - Generated query to update the state
 isolated function reclaimStalePendingActionStateQuery(int notificationId, string actionId, string status,
-        string actedBy, int staleSeconds) returns sql:ParameterizedQuery => `
+        string actedBy, string actedAt, int staleSeconds) returns sql:ParameterizedQuery => `
     UPDATE push_notification_action_state
     SET
         status = ${status},
         acted_by = ${actedBy},
-        acted_at = CURRENT_TIMESTAMP,
+        acted_at = ${actedAt},
         updated_at = CURRENT_TIMESTAMP,
         result = NULL
     WHERE
@@ -477,21 +482,27 @@ isolated function reclaimStalePendingActionStateQuery(int notificationId, string
         AND updated_at < NOW() - INTERVAL ${staleSeconds} SECOND
 `;
 
-# Query to record a handler outcome on a pending action state.
+# Query to record a handler outcome on a pending action state. Matches no row unless the state is
+# still pending under the caller's claim, so a run whose claim was taken over cannot overwrite the
+# outcome of the run that took it over. `acted_at` is compared as epoch seconds, which does not
+# depend on the session time zone.
 #
 # + notificationId - ID of the notification
 # + actionId - ID of the action
+# + actedBy - UUID of the user who claimed the state
+# + actedAt - Time of the claim, in seconds since the epoch
 # + status - Final status
 # + result - Handler output, serialized JSON
 # + return - Generated query to update the state
-isolated function completeActionStateQuery(int notificationId, string actionId, string status, string result)
-    returns sql:ParameterizedQuery => `
+isolated function completeActionStateQuery(int notificationId, string actionId, string actedBy, int actedAt,
+        string status, string result) returns sql:ParameterizedQuery => `
     UPDATE push_notification_action_state
     SET
         status = ${status},
         result = ${result}
     WHERE
         notification_id = ${notificationId} AND action_id = ${actionId} AND status = 'pending'
+        AND acted_by = ${actedBy} AND UNIX_TIMESTAMP(acted_at) = ${actedAt}
 `;
 
 # Query to append an entry to the audit log.
