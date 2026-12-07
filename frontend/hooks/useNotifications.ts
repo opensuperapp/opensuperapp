@@ -56,7 +56,20 @@ export interface NotificationAction {
   expiresAt?: string | null;
   /** null until someone acts. */
   state?: NotificationActionState | null;
+  /**
+   * "primary" | "secondary" | "destructive" | "plain"; absent or unknown reads as
+   * secondary. Passed through by the backend as sent.
+   */
+  style?: NotificationActionStyle | (string & {}) | null;
+  /**
+   * "none" | "tap" | "auth"; absent means none. The app hides an action whose
+   * confirmation it can't give ("auth" today), so a confirmation is never skipped.
+   */
+  confirm?: NotificationActionConfirm | (string & {}) | null;
 }
+
+export type NotificationActionStyle = "primary" | "secondary" | "destructive" | "plain";
+export type NotificationActionConfirm = "none" | "tap" | "auth";
 
 export interface Notification {
   id: number;

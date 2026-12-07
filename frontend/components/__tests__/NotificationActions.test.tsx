@@ -13,19 +13,29 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+import { MIN_LABEL_FONT_SIZE } from "@/components/ActionButton";
 import {
   actionTestID,
+  actionVariant,
   FAILED_FALLBACK_MESSAGE,
   getActionView,
   NotificationActions,
 } from "@/components/notifications/NotificationActions";
+import { themes } from "@/constants/brand";
 import { ScreenPaths } from "@/constants/ScreenPaths";
 import type {
   NotificationAction,
   NotificationActionState,
 } from "@/hooks/useNotifications";
 import React from "react";
-import { ActivityIndicator, Alert, Text } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  type AlertButton,
+  Platform,
+  StyleSheet,
+  Text,
+} from "react-native";
 import { act, create, ReactTestInstance, ReactTestRenderer } from "react-test-renderer";
 
 const mockPerform = jest.fn();
@@ -50,6 +60,10 @@ const mockRouter = {
   canDismiss: jest.fn(() => false),
   dismissAll: jest.fn(),
 };
+// Light scheme, so colours can be checked against the light theme's tokens.
+jest.mock("@/hooks/useColorScheme", () => ({ useColorScheme: () => "light" }));
+const colors = themes.light;
+
 jest.mock("expo-router", () => ({
   get router() {
     return mockRouter;
@@ -92,10 +106,12 @@ const route = (target: NotificationAction["target"]): NotificationAction => ({
   state: null,
 });
 
+const TITLE = "INC-0001: checkout latency";
+
 let tree: ReactTestRenderer;
 const render = (actions: NotificationAction[], id = 42) => {
   act(() => {
-    tree = create(<NotificationActions notification={{ id, actions }} />);
+    tree = create(<NotificationActions notification={{ id, title: TITLE, actions }} />);
   });
   return tree;
 };
@@ -111,6 +127,9 @@ const buttonText = (actionId: string) =>
     .findAllByType(Text)
     .map((node) => node.props.children)
     .join("");
+const buttonStyle = (actionId: string) => StyleSheet.flatten(button(actionId).props.style);
+const label = (actionId: string) => button(actionId).findByType(Text);
+const labelColor = (actionId: string) => StyleSheet.flatten(label(actionId).props.style).color;
 const errorText = (actionId: string, id = 42) =>
   tree.root
     .findAll((node) => node.props.testID === `${actionTestID(id, actionId)}-error` && node.type === Text)
@@ -128,6 +147,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => tree?.unmount());
   jest.useRealTimers();
+  jest.restoreAllMocks(); // Alert spies and Platform.OS
 });
 
 describe("getActionView", () => {
@@ -360,6 +380,194 @@ describe("NotificationActions", () => {
 
       expect(mockRouter.push).not.toHaveBeenCalled();
       expect(alert).toHaveBeenCalledWith("App not available", expect.any(String));
+    });
+  });
+
+  describe("styles", () => {
+    it.each([
+      [undefined, "secondary"],
+      [null, "secondary"],
+      ["primary", "primary"],
+      ["secondary", "secondary"],
+      ["destructive", "destructive"],
+      ["plain", "plain"],
+      ["neon", "secondary"],
+    ])("style %p renders as %s", (style, variant) => {
+      expect(actionVariant(acknowledge(null, { style }))).toBe(variant);
+    });
+
+    it("primary: filled with the accent, primary text", () => {
+      render([acknowledge(null, { style: "primary" })]);
+
+      expect(buttonStyle("acknowledge").backgroundColor).toBe(colors.primaryFill);
+      expect(labelColor("acknowledge")).toBe(colors.primaryText);
+    });
+
+    it.each([undefined, "secondary", "neon"])("%p: today's tinted look", (style) => {
+      render([acknowledge(null, { style })]);
+
+      expect(buttonStyle("acknowledge").backgroundColor).toBe(`${colors.cobalt}26`);
+      expect(labelColor("acknowledge")).toBe(colors.cobalt);
+    });
+
+    it("destructive: tinted with the theme's danger colour", () => {
+      render([acknowledge(null, { style: "destructive" })]);
+
+      expect(buttonStyle("acknowledge").backgroundColor).toBe(`${colors.error}26`);
+      expect(labelColor("acknowledge")).toBe(colors.error);
+    });
+
+    it("plain: text only, no fill", () => {
+      render([acknowledge(null, { style: "plain" })]);
+
+      expect(buttonStyle("acknowledge").backgroundColor).toBe("transparent");
+      expect(labelColor("acknowledge")).toBe(colors.cobalt);
+    });
+
+    it("done primary: drops the fill and reads in secondary text", () => {
+      render([acknowledge(state("done", { acknowledgedBy: "alice@example.com" }), { style: "primary" })]);
+
+      expect(buttonStyle("acknowledge").backgroundColor).toBe(`${colors.text2}26`);
+      expect(labelColor("acknowledge")).toBe(colors.text2);
+    });
+
+    it("disabled (another action in flight): dimmed, not hidden", () => {
+      mockInFlight = "other";
+      render([acknowledge(null, { style: "destructive" })]);
+
+      expect(button("acknowledge").props.accessibilityState.disabled).toBe(true);
+      expect(buttonStyle("acknowledge").opacity).toBe(0.6);
+      expect(labelColor("acknowledge")).toBe(colors.error);
+    });
+  });
+
+  describe("confirm", () => {
+    let alert: jest.SpyInstance;
+    const dialogButtons = (): AlertButton[] => alert.mock.calls[0][2];
+    const press = (text: string) =>
+      act(() => {
+        dialogButtons()
+          .find((b) => b.text === text)
+          ?.onPress?.();
+      });
+
+    beforeEach(() => {
+      alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    });
+
+    it.each([undefined, null, "none"])("confirm %p: acts on tap, no dialog", (confirm) => {
+      render([acknowledge(null, { confirm })]);
+
+      act(() => button("acknowledge").props.onPress());
+
+      expect(alert).not.toHaveBeenCalled();
+      expect(mockPerform).toHaveBeenCalledWith("acknowledge");
+    });
+
+    it("tap: asks first, with the label and the notification title", () => {
+      render([acknowledge(null, { confirm: "tap" })]);
+
+      act(() => button("acknowledge").props.onPress());
+
+      expect(mockPerform).not.toHaveBeenCalled();
+      expect(alert).toHaveBeenCalledWith("Acknowledge?", TITLE, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Acknowledge", style: "default", onPress: expect.any(Function) },
+      ]);
+    });
+
+    it("tap, confirmed: POSTs", () => {
+      render([acknowledge(null, { confirm: "tap" })]);
+
+      act(() => button("acknowledge").props.onPress());
+      press("Acknowledge");
+
+      expect(mockPerform).toHaveBeenCalledTimes(1);
+      expect(mockPerform).toHaveBeenCalledWith("acknowledge");
+    });
+
+    it("tap, cancelled: no POST", () => {
+      render([acknowledge(null, { confirm: "tap" })]);
+
+      act(() => button("acknowledge").props.onPress());
+      press("Cancel");
+
+      expect(mockPerform).not.toHaveBeenCalled();
+    });
+
+    it("tap on a destructive action: the confirm button is destructive", () => {
+      render([acknowledge(null, { confirm: "tap", style: "destructive" })]);
+
+      act(() => button("acknowledge").props.onPress());
+
+      expect(dialogButtons()[1].style).toBe("destructive");
+    });
+
+    it("tap on a route action: opens the micro app only once confirmed", () => {
+      mockApps = [{ appId: APP_ID, name: "Events", status: "downloaded", webViewUri: "events/index.html", displayMode: "default" }];
+      render([{ ...route({ microAppId: APP_ID }), confirm: "tap" }]);
+
+      act(() => button("open").props.onPress());
+      expect(alert).toHaveBeenCalledWith("Open?", TITLE, expect.any(Array));
+      expect(mockRouter.push).not.toHaveBeenCalled();
+
+      press("Open");
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
+      expect(mockPerform).not.toHaveBeenCalled();
+    });
+
+    it.each(["auth", "face-id"])("confirm %p: the action is hidden", (confirm) => {
+      render([acknowledge(null, { confirm })]);
+
+      expect(tree.toJSON()).toBeNull();
+    });
+
+    it("hides only the action whose confirmation can't be given", () => {
+      render([acknowledge(null, { confirm: "tap" }), { ...route({ microAppId: APP_ID }), confirm: "auth" }]);
+
+      expect(buttonText("acknowledge")).toBe("Acknowledge");
+      expect(tree.root.findAll((node) => node.props.testID === actionTestID(42, "open"))).toHaveLength(0);
+    });
+  });
+
+  describe("long labels", () => {
+    const LONG = "Acknowledged by a.very.long.name.for.an.on-call.engineer@example.com";
+    const renderLong = () =>
+      render([acknowledge(state("done", { acknowledgedBy: LONG.replace("Acknowledged by ", "") }))]);
+
+    it("iOS: wraps to two lines and may shrink, never below the floor", () => {
+      jest.replaceProperty(Platform, "OS", "ios");
+      renderLong();
+
+      const text = label("acknowledge");
+      expect(text.props.children).toBe(LONG);
+      expect(text.props.numberOfLines).toBe(2);
+      expect(text.props.adjustsFontSizeToFit).toBe(true);
+      const fontSize = StyleSheet.flatten(text.props.style).fontSize as number;
+      expect(fontSize * text.props.minimumFontScale).toBeGreaterThanOrEqual(MIN_LABEL_FONT_SIZE);
+      expect(button("acknowledge").props.accessibilityLabel).toBe(LONG);
+    });
+
+    it("Android: wraps to two lines and never shrinks (no font floor there)", () => {
+      jest.replaceProperty(Platform, "OS", "android");
+      renderLong();
+
+      const text = label("acknowledge");
+      expect(text.props.children).toBe(LONG);
+      expect(text.props.numberOfLines).toBe(2);
+      expect(text.props.adjustsFontSizeToFit).toBe(false);
+      expect(text.props.minimumFontScale).toBeUndefined();
+      expect(StyleSheet.flatten(text.props.style).fontSize).toBeGreaterThanOrEqual(MIN_LABEL_FONT_SIZE);
+      expect(button("acknowledge").props.accessibilityLabel).toBe(LONG);
+    });
+
+    it("the pill grows with the label instead of clipping it", () => {
+      renderLong();
+
+      const style = buttonStyle("acknowledge");
+      expect(style.height).toBeUndefined();
+      expect(style.minHeight).toBe(36);
+      expect(style.maxWidth).toBe("100%");
     });
   });
 });

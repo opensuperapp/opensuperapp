@@ -15,13 +15,15 @@
 # under the License.
 
 # Actionable notification: Notifications shows the seeded notification's
-# Acknowledge button; tapping it POSTs the action and, once the list is
+# Acknowledge button; tapping it asks "Acknowledge?" (the action has
+# confirm "tap"), confirming POSTs the action and, once the list is
 # refetched, the button reads "Acknowledged by <email>" and is disabled.
 #
 # Needs a signed-in simulator (see the signed-in suite's README) and a
-# notification seeded for this user with the sre-acknowledge action and no
-# state, against a backend whose incident API is a local fake. It ACTS on
-# that notification, so never point it at live data.
+# notification seeded for this user with the sre-acknowledge action
+# (confirm "tap", as the push service sends it) and no state, against a
+# backend whose incident API is a local fake. It ACTS on that notification,
+# so never point it at live data.
 #
 # NOTIFICATION_ID (optional): the seeded push_notification.id. With it the
 # flow drives that notification's button by testID
@@ -75,6 +77,19 @@ env:
 - takeScreenshot: si-notification-action-before
 - assertVisible: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
 - tapOn: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
+
+# confirm "tap": a native dialog titled "Acknowledge?" with Cancel and
+# Acknowledge. Nothing is sent until its Acknowledge is tapped.
+- extendedWaitUntil:
+    visible: "Acknowledge\\?"
+    timeout: 10000
+- takeScreenshot: si-notification-action-confirm
+# The dialog's button (under its title), not the pill behind the dialog.
+# Android may upper-case dialog buttons.
+- tapOn:
+    text: "(?i)acknowledge"
+    below: "Acknowledge\\?"
+- assertNotVisible: "Acknowledge\\?"
 
 # The POST and the refetch decide; the app never marks it done by itself.
 - extendedWaitUntil:

@@ -13,7 +13,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-import ActionButton from "@/components/ActionButton";
+import ActionButton, { type ActionButtonVariant } from "@/components/ActionButton";
 import { soraFamily, type ThemeColors } from "@/constants/brand";
 import type { RootState } from "@/context/store";
 import { useBrandTheme } from "@/hooks/useBrandTheme";
@@ -30,6 +30,20 @@ import { useSelector } from "react-redux";
 /** Server action types this build knows how to show; others are hidden. */
 export const KNOWN_SERVER_ACTION_TYPES = ["sre-acknowledge"] as const;
 
+/** Confirmations this build can give; an action asking for any other is hidden. */
+export const SUPPORTED_CONFIRMS = ["none", "tap"] as const;
+
+const STYLES: readonly ActionButtonVariant[] = [
+  "primary",
+  "secondary",
+  "destructive",
+  "plain",
+];
+
+/** The button style an action asks for; absent or unknown reads as secondary. */
+export const actionVariant = (action: NotificationAction): ActionButtonVariant =>
+  STYLES.find((style) => style === action.style) ?? "secondary";
+
 /** How one action's button reads, derived from the backend's state for it. */
 export interface ActionView {
   /** idle and failed can be tapped; the rest are disabled. */
@@ -43,8 +57,13 @@ export interface ActionView {
 
 export const FAILED_FALLBACK_MESSAGE = "The action didn't go through. Try again.";
 
-/** Whether this build can show the action at all (known kind and type, usable target). */
+/**
+ * Whether this build can show the action at all: known kind and type, usable target,
+ * and a confirmation it can give.
+ */
 export const isActionSupported = (action: NotificationAction): boolean => {
+  const confirm = action.confirm ?? "none";
+  if (!(SUPPORTED_CONFIRMS as readonly string[]).includes(confirm)) return false;
   if (action.kind === "server") {
     return (KNOWN_SERVER_ACTION_TYPES as readonly string[]).includes(
       action.type ?? ""
@@ -128,13 +147,15 @@ export const actionTestID = (notificationId: number, actionId: string) =>
   `notification-action-${notificationId}-${actionId}`;
 
 interface Props {
-  notification: Pick<Notification, "id" | "actions">;
+  /** The title words a tap confirmation. */
+  notification: Pick<Notification, "id" | "title" | "actions">;
 }
 
 /**
  * A notification's action buttons. Server actions POST through useNotificationAction
  * and show what the refetched list says; route actions open their micro app the way
- * a notification tap does. Actions of an unknown kind or type are not shown.
+ * a notification tap does. An action with confirm "tap" acts only once the user
+ * confirms in a native dialog. Actions of an unknown kind, type or confirm are not shown.
  */
 export function NotificationActions({ notification }: Props) {
   const { colors } = useBrandTheme();
@@ -164,6 +185,25 @@ export function NotificationActions({ notification }: Props) {
     }
   };
 
+  const runAction = (action: NotificationAction) =>
+    action.kind === "route" ? openRoute(action) : perform(action.id);
+
+  const onPress = (action: NotificationAction) => {
+    if (action.confirm !== "tap") {
+      runAction(action);
+      return;
+    }
+    // Android shows the buttons in its own colours (no red destructive); that's fine.
+    Alert.alert(`${action.label}?`, notification.title, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: action.label,
+        style: actionVariant(action) === "destructive" ? "destructive" : "default",
+        onPress: () => runAction(action),
+      },
+    ]);
+  };
+
   const now = Date.now();
   const views = actions.map((action) => ({
     action,
@@ -187,7 +227,9 @@ export function NotificationActions({ notification }: Props) {
     <View style={styles.container}>
       <View style={styles.buttons}>
         {views.map(({ action, view }) => {
+          // Done and expired are statuses, not calls to act: a grey tint (text2) whatever the style.
           const muted = view.phase === "done" || view.phase === "expired";
+          const variant = actionVariant(action);
           return (
             <ActionButton
               key={action.id}
@@ -201,13 +243,14 @@ export function NotificationActions({ notification }: Props) {
                     ? "In progress."
                     : undefined
               }
+              variant={
+                muted && variant !== "plain" ? "secondary" : variant
+              }
               textColor={muted ? colors.text2 : undefined}
               disabled={view.disabled || inFlightActionId !== null}
               downloading={view.busy}
               fixedSize
-              onPress={() =>
-                action.kind === "route" ? openRoute(action) : perform(action.id)
-              }
+              onPress={() => onPress(action)}
             />
           );
         })}
