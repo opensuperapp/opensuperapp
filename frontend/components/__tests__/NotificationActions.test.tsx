@@ -473,7 +473,16 @@ describe("NotificationActions", () => {
       expect(alert).toHaveBeenCalledWith("Acknowledge?", TITLE, [
         { text: "Cancel", style: "cancel" },
         { text: "Acknowledge", style: "default", onPress: expect.any(Function) },
-      ]);
+      ], { cancelable: true });
+    });
+
+    it("tap: the dialog can be dismissed (Android back button / outside tap) without a POST", () => {
+      render([acknowledge(null, { confirm: "tap" })]);
+
+      act(() => button("acknowledge").props.onPress());
+
+      expect(alert.mock.calls[0][3]).toEqual({ cancelable: true });
+      expect(mockPerform).not.toHaveBeenCalled();
     });
 
     it("tap, confirmed: POSTs", () => {
@@ -508,7 +517,7 @@ describe("NotificationActions", () => {
       render([{ ...route({ microAppId: APP_ID }), confirm: "tap" }]);
 
       act(() => button("open").props.onPress());
-      expect(alert).toHaveBeenCalledWith("Open?", TITLE, expect.any(Array));
+      expect(alert).toHaveBeenCalledWith("Open?", TITLE, expect.any(Array), { cancelable: true });
       expect(mockRouter.push).not.toHaveBeenCalled();
 
       press("Open");
@@ -548,13 +557,13 @@ describe("NotificationActions", () => {
       expect(button("acknowledge").props.accessibilityLabel).toBe(LONG);
     });
 
-    it("Android: wraps to two lines and never shrinks (no font floor there)", () => {
+    it("Android: wraps to three lines and never shrinks (no font floor there)", () => {
       jest.replaceProperty(Platform, "OS", "android");
       renderLong();
 
       const text = label("acknowledge");
       expect(text.props.children).toBe(LONG);
-      expect(text.props.numberOfLines).toBe(2);
+      expect(text.props.numberOfLines).toBe(3);
       expect(text.props.adjustsFontSizeToFit).toBe(false);
       expect(text.props.minimumFontScale).toBeUndefined();
       expect(StyleSheet.flatten(text.props.style).fontSize).toBeGreaterThanOrEqual(MIN_LABEL_FONT_SIZE);

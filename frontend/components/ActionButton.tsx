@@ -54,8 +54,11 @@ const TINT_ALPHA = "26"; // ~15%
 const FONT_SIZE = 14;
 /** Smallest a label may shrink to (iOS only; Android has no floor, so it wraps instead). */
 export const MIN_LABEL_FONT_SIZE = 12;
-/** A long label (e.g. "Acknowledged by <email>") wraps to this many lines; the pill grows. */
-export const MAX_LABEL_LINES = 2;
+/**
+ * A long label (e.g. "Acknowledged by <email>") wraps to this many lines; the pill grows. Android
+ * gets a third line because it can't shrink the text to fit.
+ */
+export const maxLabelLines = () => (Platform.OS === "android" ? 3 : 2);
 
 /** Store pill, tinted, radius 999; shows a spinner while downloading. */
 const ActionButton: React.FC<ActionButtonProps> = ({
@@ -114,7 +117,7 @@ const ActionButton: React.FC<ActionButtonProps> = ({
           // A long label (e.g. "Acknowledged by <email>") wraps to a second line and the
           // pill grows. iOS may also shrink it, but never below MIN_LABEL_FONT_SIZE;
           // Android ignores minimumFontScale, so it never shrinks there.
-          numberOfLines={MAX_LABEL_LINES}
+          numberOfLines={maxLabelLines()}
           adjustsFontSizeToFit={Platform.OS === "ios"}
           minimumFontScale={
             Platform.OS === "ios" ? MIN_LABEL_FONT_SIZE / FONT_SIZE : undefined

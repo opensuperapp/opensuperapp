@@ -201,7 +201,9 @@ export function NotificationActions({ notification }: Props) {
         style: actionVariant(action) === "destructive" ? "destructive" : "default",
         onPress: () => runAction(action),
       },
-    ]);
+    ],
+    // Android: let the back button or a tap outside dismiss it, like Cancel.
+    { cancelable: true });
   };
 
   const now = Date.now();
