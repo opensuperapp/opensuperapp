@@ -17,16 +17,6 @@
 -- Baseline schema of the superapp database, taken from production on 2026-12-02: structure
 -- only, no data. Run it on an empty database, then every later migration in this folder in
 -- number order. See "Database migrations" in backend/README.md.
---
--- `schema_version` records which migrations a database has run. An environment that already had
--- these tables before migrations were numbered gets only `schema_version` and its baseline row.
-
--- One row per migration a database has run; `SELECT MAX(version)` is where the database is.
-CREATE TABLE IF NOT EXISTS `schema_version` (
-  `version` int NOT NULL,
-  `applied_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`version`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Per-user settings, such as the micro apps a user has installed. Other tables reference its id.
 CREATE TABLE IF NOT EXISTS `user_config` (
@@ -213,5 +203,3 @@ CREATE TABLE IF NOT EXISTS `wallet_pass_registration` (
   PRIMARY KEY (`device_library_id`,`serial_number`),
   KEY `idx_serial` (`serial_number`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
-INSERT INTO schema_version (version) VALUES (0);

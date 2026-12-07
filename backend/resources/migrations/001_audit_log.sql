@@ -33,5 +33,3 @@ CREATE TABLE audit_log (
     INDEX idx_audit_log_actor (actor_id),
     INDEX idx_audit_log_category_created (category, created_at)
 );
-
-INSERT INTO schema_version (version) VALUES (1);
