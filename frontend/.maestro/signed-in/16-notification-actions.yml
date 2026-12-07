@@ -19,11 +19,23 @@
 # confirm "tap"), confirming POSTs the action and, once the list is
 # refetched, the button reads "Acknowledged by <email>" and is disabled.
 #
-# Needs a signed-in simulator (see the signed-in suite's README) and a
-# notification seeded for this user with the sre-acknowledge action
-# (confirm "tap", as the push service sends it) and no state, against a
-# backend whose incident API is a local fake. It ACTS on that notification,
-# so never point it at live data.
+# Needs a signed-in simulator or emulator (see the signed-in suite's
+# README) and a notification seeded for this user with the sre-acknowledge
+# action (confirm "tap", as the push service sends it) and no state,
+# against a backend whose incident API is a local fake. It ACTS on that
+# notification, so never point it at live data. Runs unchanged on iOS and
+# Android; platform blocks cover what differs:
+# - The tab bar (SF Symbol id on iOS, "My Apps" label on Android).
+# - The button's label: on iOS it is the testID'd element's own text; on
+#   Android that element only carries an accessibility label and the text
+#   is a child, so it is matched with containsDescendants.
+# - The dialog's confirm button: Android's system alert button
+#   (android:id/button1); on iOS the alert's "Acknowledge" inside the alert
+#   titled "Acknowledge?" (childOf). Relative selectors (below/rightOf)
+#   picked the list's pills behind the dialog on both platforms.
+# Dev builds only: a LogBox toast can cover the tab bar, and a tap on it
+# opens the LogBox inspector; the optional "Dismiss" closes it and the tab
+# is tapped again. Release builds never show it.
 #
 # NOTIFICATION_ID (optional): the seeded push_notification.id. With it the
 # flow drives that notification's button by testID
@@ -36,9 +48,10 @@ tags: [signed-in, notifications]
 env:
   ACTION_ID: "notification-action-${typeof NOTIFICATION_ID !== 'undefined' ? NOTIFICATION_ID : '[0-9]+'}-acknowledge"
 ---
-# Launch without clearing state, so the simulator's sign-in survives.
+# Launch without clearing state, so the sign-in survives.
 - launchApp:
     stopApp: true
+# My Apps' header bell ("Notifications") opens Notifications.
 - runFlow:
     when:
       platform: iOS
@@ -47,7 +60,13 @@ env:
           visible: {id: "bubble\\.left\\.and\\.bubble\\.right.*"}
           timeout: 45000
           label: "Signed in (Chat tab present)"
-      - tapOn: {id: "square\\.grid\\.3x3.*"}
+      - repeat:
+          times: 3
+          while:
+            notVisible: "Notifications"
+          commands:
+            - tapOn: {id: "square\\.grid\\.3x3.*"}
+            - tapOn: {text: "Dismiss", optional: true}
 - runFlow:
     when:
       platform: Android
@@ -56,9 +75,14 @@ env:
           visible: "Chat"
           timeout: 45000
           label: "Signed in (Chat tab present)"
-      - tapOn: "My Apps"
+      - repeat:
+          times: 3
+          while:
+            notVisible: "Notifications"
+          commands:
+            - tapOn: "My Apps"
+            - tapOn: {text: "Dismiss", optional: true}
 
-# My Apps' header bell opens Notifications.
 - extendedWaitUntil:
     visible: "Notifications"
     timeout: 30000
@@ -70,13 +94,27 @@ env:
 - swipe:
     start: "50%,35%"
     end: "50%,80%"
+# Centred, so nothing pinned to the bottom of the screen covers it.
 - scrollUntilVisible:
     element: {id: "${ACTION_ID}", enabled: true}
     direction: DOWN
+    centerElement: true
     timeout: 30000
 - takeScreenshot: si-notification-action-before
-- assertVisible: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
-- tapOn: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible: {id: "${ACTION_ID}", text: "Acknowledge", enabled: true}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          id: "${ACTION_ID}"
+          enabled: true
+          containsDescendants: [{text: "Acknowledge"}]
+- tapOn: {id: "${ACTION_ID}", enabled: true}
 
 # confirm "tap": a native dialog titled "Acknowledge?" with Cancel and
 # Acknowledge. Nothing is sent until its Acknowledge is tapped.
@@ -84,17 +122,38 @@ env:
     visible: "Acknowledge\\?"
     timeout: 10000
 - takeScreenshot: si-notification-action-confirm
-# The dialog's button (under its title), not the pill behind the dialog.
-# Android may upper-case dialog buttons.
-- tapOn:
-    text: "(?i)acknowledge"
-    below: "Acknowledge\\?"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "Acknowledge"
+          childOf: {text: "Acknowledge\\?"}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      # Android may upper-case dialog buttons; the positive button's id is stable.
+      - tapOn: {id: "android:id/button1", text: "(?i)acknowledge"}
 - assertNotVisible: "Acknowledge\\?"
 
 # The POST and the refetch decide; the app never marks it done by itself.
-- extendedWaitUntil:
-    visible: {id: "${ACTION_ID}", text: "Acknowledged by .*"}
-    timeout: 30000
-- assertVisible: {id: "${ACTION_ID}", text: "Acknowledged by .*", enabled: false}
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: {id: "${ACTION_ID}", text: "Acknowledged by .*", enabled: false}
+          timeout: 30000
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "${ACTION_ID}"
+            enabled: false
+            containsDescendants: [{text: "Acknowledged by .*"}]
+          timeout: 30000
 - assertNotVisible: {id: "${ACTION_ID}-error"}
 - takeScreenshot: si-notification-action-after
