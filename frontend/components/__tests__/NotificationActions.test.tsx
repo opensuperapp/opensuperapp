@@ -15,6 +15,7 @@
 // under the License.
 import { MIN_LABEL_FONT_SIZE } from "@/components/ActionButton";
 import {
+  ACTION_MAX_FONT_SIZE_MULTIPLIER,
   actionTestID,
   actionVariant,
   FAILED_FALLBACK_MESSAGE,
@@ -29,6 +30,7 @@ import type {
 } from "@/hooks/useNotifications";
 import React from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   type AlertButton,
@@ -232,8 +234,13 @@ describe("getActionView", () => {
     expect(getActionView(acknowledge(null, { expiresAt: FUTURE }), { now: NOW }).phase).toBe("idle");
   });
 
-  it("an unparseable expiresAt does not expire the action", () => {
-    expect(getActionView(acknowledge(null, { expiresAt: "soon" }), { now: NOW }).phase).toBe("idle");
+  // Matches the backend's isExpired, which treats an expiry it can't parse as passed.
+  it.each(["soon", ""])("an unparseable expiresAt (%p) counts as expired", (expiresAt) => {
+    expect(getActionView(acknowledge(null, { expiresAt }), { now: NOW }).phase).toBe("expired");
+  });
+
+  it("an unparseable expiresAt does not override a backend status", () => {
+    expect(getActionView(acknowledge(state("failed"), { expiresAt: "soon" }), { now: NOW }).phase).toBe("failed");
   });
 
   it("a local error shows under an enabled button", () => {
@@ -263,6 +270,7 @@ describe("NotificationActions", () => {
     render([acknowledge(state("pending"))]);
 
     expect(button("acknowledge").props.accessibilityState).toEqual({ disabled: true, busy: true });
+    expect(button("acknowledge").props.disabled).toBe(true);
     expect(button("acknowledge").findAllByType(ActivityIndicator)).toHaveLength(1);
   });
 
@@ -271,6 +279,7 @@ describe("NotificationActions", () => {
     render([acknowledge()]);
 
     expect(button("acknowledge").props.accessibilityState).toEqual({ disabled: true, busy: true });
+    expect(button("acknowledge").props.disabled).toBe(true);
     expect(button("acknowledge").findAllByType(ActivityIndicator)).toHaveLength(1);
   });
 
@@ -278,8 +287,12 @@ describe("NotificationActions", () => {
     render([acknowledge(state("done", { acknowledgedBy: "alice@example.com", incidentState: "acknowledged" }))]);
 
     expect(buttonText("acknowledge")).toBe("Acknowledged by alice@example.com");
-    expect(button("acknowledge").props.accessibilityLabel).toBe("Acknowledged by alice@example.com");
+    // The visible copy stays the status; the label also names the action.
+    expect(button("acknowledge").props.accessibilityLabel).toBe(
+      "Acknowledge, Acknowledged by alice@example.com"
+    );
     expect(button("acknowledge").props.accessibilityState.disabled).toBe(true);
+    expect(button("acknowledge").props.disabled).toBe(true);
   });
 
   it("failed: shows the error and stays enabled to retry", () => {
@@ -308,7 +321,87 @@ describe("NotificationActions", () => {
     render([action]);
 
     expect(buttonText("acknowledge")).toBe("Expired");
+    expect(button("acknowledge").props.accessibilityLabel).toBe("Acknowledge, Expired");
     expect(button("acknowledge").props.accessibilityState.disabled).toBe(true);
+    expect(button("acknowledge").props.disabled).toBe(true);
+  });
+
+  it("an idle or failed button's accessibility label is just the action", () => {
+    render([acknowledge(state("failed"))]);
+
+    expect(button("acknowledge").props.accessibilityLabel).toBe("Acknowledge");
+  });
+
+  it("labels follow the system text size, capped", () => {
+    render([acknowledge()]);
+
+    expect(label("acknowledge").props.allowFontScaling).toBe(true);
+    expect(label("acknowledge").props.maxFontSizeMultiplier).toBe(ACTION_MAX_FONT_SIZE_MULTIPLIER);
+  });
+
+  it("the touch target reaches past the pill vertically", () => {
+    render([acknowledge()]);
+
+    expect(button("acknowledge").props.hitSlop).toEqual({ top: 6, bottom: 6 });
+  });
+
+  describe("error announcements", () => {
+    let announce: jest.SpyInstance;
+    const rerender = (actions: NotificationAction[]) =>
+      act(() => {
+        tree.update(<NotificationActions notification={{ id: 42, title: TITLE, actions }} />);
+      });
+
+    beforeEach(() => {
+      jest.replaceProperty(Platform, "OS", "ios");
+      announce = jest.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
+    });
+
+    it("the error text is a polite live region (Android)", () => {
+      render([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+
+      const text = tree.root.find(
+        (node) => node.props.testID === `${actionTestID(42, "acknowledge")}-error` && node.type === Text
+      );
+      expect(text.props.accessibilityLiveRegion).toBe("polite");
+    });
+
+    it("iOS: announces an error once when it appears, again only when it changes", () => {
+      render([acknowledge()]);
+      expect(announce).not.toHaveBeenCalled();
+
+      rerender([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith("incident API unavailable");
+
+      rerender([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+      expect(announce).toHaveBeenCalledTimes(1);
+
+      rerender([acknowledge(state("failed", { error: "still unavailable" }))]);
+      expect(announce).toHaveBeenCalledTimes(2);
+      expect(announce).toHaveBeenLastCalledWith("still unavailable");
+    });
+
+    it("iOS: announces an error present on first render", () => {
+      render([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+
+      expect(announce).toHaveBeenCalledWith("incident API unavailable");
+    });
+
+    it("iOS: the same error coming back after it cleared is announced again", () => {
+      render([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+      rerender([acknowledge(state("pending"))]);
+      rerender([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+
+      expect(announce).toHaveBeenCalledTimes(2);
+    });
+
+    it("Android: relies on the live region, no explicit announcement", () => {
+      jest.replaceProperty(Platform, "OS", "android");
+      render([acknowledge(state("failed", { error: "incident API unavailable" }))]);
+
+      expect(announce).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
@@ -431,11 +524,44 @@ describe("NotificationActions", () => {
       expect(labelColor("acknowledge")).toBe(colors.text2);
     });
 
+    // text2 already reads as inert; the disabled opacity on top would drop contrast to ~2.3:1.
+    it.each([
+      ["done", acknowledge(state("done", { acknowledgedBy: "alice@example.com" }))],
+      ["expired", acknowledge(state("expired"))],
+      ["done, another action in flight", acknowledge(state("done"))],
+    ])("%s: text2 at full opacity, not dimmed twice", (name, action) => {
+      if (name.includes("in flight")) mockInFlight = "other";
+      render([action]);
+
+      expect(button("acknowledge").props.disabled).toBe(true);
+      expect(labelColor("acknowledge")).toBe(colors.text2);
+      expect(buttonStyle("acknowledge").opacity).toBeUndefined();
+    });
+
+    it("pending: still dimmed", () => {
+      render([acknowledge(state("pending"))]);
+
+      expect(buttonStyle("acknowledge").opacity).toBe(0.6);
+    });
+
+    it("plain keeps its own minWidth over the fixed-size one", () => {
+      render([acknowledge(null, { style: "plain" })]);
+
+      expect(buttonStyle("acknowledge").minWidth).toBe(0);
+    });
+
+    it("other styles keep the fixed-size minWidth", () => {
+      render([acknowledge(null, { style: "primary" })]);
+
+      expect(buttonStyle("acknowledge").minWidth).toBe(84);
+    });
+
     it("disabled (another action in flight): dimmed, not hidden", () => {
       mockInFlight = "other";
       render([acknowledge(null, { style: "destructive" })]);
 
       expect(button("acknowledge").props.accessibilityState.disabled).toBe(true);
+      expect(button("acknowledge").props.disabled).toBe(true);
       expect(buttonStyle("acknowledge").opacity).toBe(0.6);
       expect(labelColor("acknowledge")).toBe(colors.error);
     });
@@ -444,12 +570,13 @@ describe("NotificationActions", () => {
   describe("confirm", () => {
     let alert: jest.SpyInstance;
     const dialogButtons = (): AlertButton[] => alert.mock.calls[0][2];
-    const press = (text: string) =>
+    const press = (text: string) => {
+      const target = dialogButtons().find((b) => b.text === text);
+      expect(target).toBeDefined();
       act(() => {
-        dialogButtons()
-          .find((b) => b.text === text)
-          ?.onPress?.();
+        target!.onPress?.();
       });
+    };
 
     beforeEach(() => {
       alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -554,7 +681,7 @@ describe("NotificationActions", () => {
       expect(text.props.adjustsFontSizeToFit).toBe(true);
       const fontSize = StyleSheet.flatten(text.props.style).fontSize as number;
       expect(fontSize * text.props.minimumFontScale).toBeGreaterThanOrEqual(MIN_LABEL_FONT_SIZE);
-      expect(button("acknowledge").props.accessibilityLabel).toBe(LONG);
+      expect(button("acknowledge").props.accessibilityLabel).toBe(`Acknowledge, ${LONG}`);
     });
 
     it("Android: wraps to three lines and never shrinks (no font floor there)", () => {
@@ -567,7 +694,7 @@ describe("NotificationActions", () => {
       expect(text.props.adjustsFontSizeToFit).toBe(false);
       expect(text.props.minimumFontScale).toBeUndefined();
       expect(StyleSheet.flatten(text.props.style).fontSize).toBeGreaterThanOrEqual(MIN_LABEL_FONT_SIZE);
-      expect(button("acknowledge").props.accessibilityLabel).toBe(LONG);
+      expect(button("acknowledge").props.accessibilityLabel).toBe(`Acknowledge, ${LONG}`);
     });
 
     it("the pill grows with the label instead of clipping it", () => {

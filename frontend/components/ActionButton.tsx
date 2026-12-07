@@ -18,6 +18,7 @@ import { useBrandTheme } from "@/hooks/useBrandTheme";
 import React from "react";
 import {
   ActivityIndicator,
+  type Insets,
   Platform,
   StyleSheet,
   Text,
@@ -42,6 +43,17 @@ interface ActionButtonProps {
   fixedSize?: boolean;
   /** Greys the pill out and ignores taps. */
   disabled?: boolean;
+  /**
+   * A status, not a call to act (e.g. done, expired): its colours already read as inert, so
+   * a disabled pill keeps full opacity instead of being dimmed a second time.
+   */
+  muted?: boolean;
+  /** Lets the label follow the system text size. Off by default (store pills stay fixed). */
+  allowFontScaling?: boolean;
+  /** Caps the label's growth when allowFontScaling is on. */
+  maxFontSizeMultiplier?: number;
+  /** Extends the touch target beyond the pill. */
+  hitSlop?: Insets;
   testID?: string;
   /** Defaults to the label. */
   accessibilityLabel?: string;
@@ -70,6 +82,10 @@ const ActionButton: React.FC<ActionButtonProps> = ({
   downloading = false,
   fixedSize = false,
   disabled = false,
+  muted = false,
+  allowFontScaling = false,
+  maxFontSizeMultiplier,
+  hitSlop,
   testID,
   accessibilityLabel,
   accessibilityHint,
@@ -94,13 +110,15 @@ const ActionButton: React.FC<ActionButtonProps> = ({
     <TouchableOpacity
       style={[
         styles.button,
-        variant === "plain" && styles.plain,
         fixedSize && styles.fixedSize,
+        // After fixedSize, so a text-only button keeps its own minWidth.
+        variant === "plain" && styles.plain,
         { backgroundColor: fill },
-        disabled && styles.disabled,
+        disabled && !muted && styles.disabled,
       ]}
       onPress={onPress}
       disabled={disabled}
+      hitSlop={hitSlop}
       activeOpacity={0.6}
       testID={testID}
       accessibilityRole="button"
@@ -113,7 +131,8 @@ const ActionButton: React.FC<ActionButtonProps> = ({
       ) : (
         <Text
           style={[styles.buttonText, { color: tint }]}
-          allowFontScaling={false}
+          allowFontScaling={allowFontScaling}
+          maxFontSizeMultiplier={maxFontSizeMultiplier}
           // A long label (e.g. "Acknowledged by <email>") wraps to a second line and the
           // pill grows. iOS may also shrink it, but never below MIN_LABEL_FONT_SIZE;
           // Android ignores minimumFontScale, so it never shrinks there.

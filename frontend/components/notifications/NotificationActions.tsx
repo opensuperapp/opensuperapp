@@ -24,7 +24,15 @@ import type {
 } from "@/hooks/useNotifications";
 import { openMicroApp } from "@/utils/openMicroApp";
 import { router } from "expo-router";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef } from "react";
+import {
+  AccessibilityInfo,
+  Alert,
+  Platform,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useSelector } from "react-redux";
 
 /** Server action types this build knows how to show; others are hidden. */
@@ -76,10 +84,11 @@ export const isActionSupported = (action: NotificationAction): boolean => {
   return false;
 };
 
+// Like the backend's isExpired: no expiry never expires, an unparseable one counts as passed.
 const isPast = (timestamp: string | null | undefined, now: number) => {
-  if (!timestamp) return false;
+  if (timestamp === null || timestamp === undefined) return false;
   const time = Date.parse(timestamp);
-  return !Number.isNaN(time) && time <= now;
+  return Number.isNaN(time) || time <= now;
 };
 
 const doneLabel = (action: NotificationAction): string => {
@@ -146,6 +155,12 @@ const toLaunchData = (value: unknown): string | undefined => {
 export const actionTestID = (notificationId: number, actionId: string) =>
   `notification-action-${notificationId}-${actionId}`;
 
+/** Lets a status label grow with the system text size, up to this much. */
+export const ACTION_MAX_FONT_SIZE_MULTIPLIER = 1.5;
+
+/** Keeps the touch target near 48pt tall without growing the pill. */
+const HIT_SLOP = { top: 6, bottom: 6 };
+
 interface Props {
   /** The title words a tap confirmation. */
   notification: Pick<Notification, "id" | "title" | "actions">;
@@ -166,7 +181,6 @@ export function NotificationActions({ notification }: Props) {
   );
 
   const actions = (notification.actions ?? []).filter(isActionSupported);
-  if (actions.length === 0) return null;
 
   const openRoute = (action: NotificationAction) => {
     const appId = action.target!.microAppId;
@@ -225,6 +239,26 @@ export function NotificationActions({ notification }: Props) {
           }),
   }));
 
+  // accessibilityLiveRegion is Android only; VoiceOver has to be told. Each action's error
+  // is said once when it appears or changes, not again on every re-render.
+  const errors = views.map(({ action, view }) => [action.id, view.errorText ?? ""]);
+  const errorsKey = JSON.stringify(errors);
+  const announced = useRef(new Map<string, string>());
+  useEffect(() => {
+    const previous = announced.current;
+    const current = new Map<string, string>(JSON.parse(errorsKey));
+    if (Platform.OS === "ios") {
+      current.forEach((text, actionId) => {
+        if (text && text !== previous.get(actionId)) {
+          AccessibilityInfo.announceForAccessibility(text);
+        }
+      });
+    }
+    announced.current = current;
+  }, [errorsKey]);
+
+  if (actions.length === 0) return null;
+
   return (
     <View style={styles.container}>
       <View style={styles.buttons}>
@@ -237,7 +271,10 @@ export function NotificationActions({ notification }: Props) {
               key={action.id}
               testID={actionTestID(notification.id, action.id)}
               label={view.label}
-              accessibilityLabel={view.label}
+              // The status alone ("Expired") doesn't say what expired.
+              accessibilityLabel={
+                muted ? `${action.label}, ${view.label}` : view.label
+              }
               accessibilityHint={
                 view.phase === "failed"
                   ? "The last attempt failed. Double tap to try again."
@@ -250,8 +287,12 @@ export function NotificationActions({ notification }: Props) {
               }
               textColor={muted ? colors.text2 : undefined}
               disabled={view.disabled || inFlightActionId !== null}
+              muted={muted}
               downloading={view.busy}
               fixedSize
+              allowFontScaling
+              maxFontSizeMultiplier={ACTION_MAX_FONT_SIZE_MULTIPLIER}
+              hitSlop={HIT_SLOP}
               onPress={() => onPress(action)}
             />
           );
@@ -264,6 +305,7 @@ export function NotificationActions({ notification }: Props) {
             key={action.id}
             testID={`${actionTestID(notification.id, action.id)}-error`}
             accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
             style={styles.error}
           >
             {view.errorText}
