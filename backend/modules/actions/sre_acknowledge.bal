@@ -60,7 +60,7 @@ isolated function getIncidentClient() returns http:Client|error? {
 # app or elsewhere, is reported as done with their name instead of being acknowledged twice.
 #
 # + context - Handler input
-# + return - `done` with the acknowledger and incident state, or an error (recorded as `failed`)
+# + return - `done` with the acknowledger, incident state and button text, or an error (recorded as `failed`)
 isolated function sreAcknowledge(ActionContext context) returns HandlerOutcome|error {
     http:Client|error? incidentApi = getIncidentClient();
     if incidentApi is error {
@@ -73,7 +73,7 @@ isolated function sreAcknowledge(ActionContext context) returns HandlerOutcome|e
 #
 # + incidentApi - Incident API client, nil when the API is not configured
 # + context - Handler input
-# + return - `done` with the acknowledger and incident state, or an error (recorded as `failed`)
+# + return - `done` with the acknowledger, incident state and button text, or an error (recorded as `failed`)
 isolated function acknowledgeIncident(http:Client? incidentApi, ActionContext context) returns HandlerOutcome|error {
     if incidentApi is () {
         return error("Incident API is not configured");
@@ -89,7 +89,7 @@ isolated function acknowledgeIncident(http:Client? incidentApi, ActionContext co
         return error(string `Could not read incident ${incidentId}: ${incident.message()}`);
     }
     if HANDLED_INCIDENT_STATES.indexOf(incident.state) !is () {
-        return {status: "done", result: {acknowledgedBy: incident.acknowledgedBy, incidentState: incident.state}};
+        return acknowledgedOutcome(incident.acknowledgedBy, incident.state);
     }
 
     Incident|error acknowledged = incidentApi->post(string `${path}/acknowledge`,
@@ -97,5 +97,18 @@ isolated function acknowledgeIncident(http:Client? incidentApi, ActionContext co
     if acknowledged is error {
         return error(string `Could not acknowledge incident ${incidentId}: ${acknowledged.message()}`);
     }
-    return {status: "done", result: {acknowledgedBy: context.caller.email, incidentState: "acknowledged"}};
+    return acknowledgedOutcome(context.caller.email, "acknowledged");
+}
+
+# A `done` outcome. `message` is the done button's text: the app shows it as is, so its wording
+# changes here, without an app release.
+#
+# + acknowledgedBy - Who acknowledged the incident, if the incident API says
+# + incidentState - The incident's state
+# + return - The outcome
+isolated function acknowledgedOutcome(string? acknowledgedBy, string incidentState) returns HandlerOutcome {
+    string message = incidentState == "resolved" ? "Resolved"
+        : acknowledgedBy is string && acknowledgedBy.trim() != "" ? string `Acknowledged by ${acknowledgedBy}`
+        : "Acknowledged";
+    return {status: "done", result: {acknowledgedBy, incidentState, message}};
 }

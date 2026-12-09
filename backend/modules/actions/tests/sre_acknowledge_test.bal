@@ -98,7 +98,7 @@ function acknowledgementsSoFar() returns string[] {
 function testAcknowledgesOpenIncident() returns error? {
     HandlerOutcome outcome = check acknowledgeIncident(check fakeIncidentClient(), sreContext("INC-OPEN"));
     test:assertEquals(outcome, {status: "done", result: {acknowledgedBy: "alice@example.com",
-        incidentState: "acknowledged"}});
+        incidentState: "acknowledged", message: "Acknowledged by alice@example.com"}});
     test:assertTrue(acknowledgementsSoFar().indexOf("INC-OPEN:alice@example.com") !is (),
             "the incident is acknowledged as the caller");
     lock {
@@ -110,7 +110,7 @@ function testAcknowledgesOpenIncident() returns error? {
 function testAlreadyAcknowledgedIncidentIsDone() returns error? {
     HandlerOutcome outcome = check acknowledgeIncident(check fakeIncidentClient(), sreContext("INC-ACKED"));
     test:assertEquals(outcome, {status: "done", result: {acknowledgedBy: "carol@example.com",
-        incidentState: "acknowledged"}});
+        incidentState: "acknowledged", message: "Acknowledged by carol@example.com"}});
     test:assertTrue(acknowledgementsSoFar().filter(a => a.startsWith("INC-ACKED:")).length() == 0,
             "an acknowledged incident is not acknowledged again");
 }
@@ -118,7 +118,16 @@ function testAlreadyAcknowledgedIncidentIsDone() returns error? {
 @test:Config
 function testResolvedIncidentIsDone() returns error? {
     HandlerOutcome outcome = check acknowledgeIncident(check fakeIncidentClient(), sreContext("INC-RESOLVED"));
-    test:assertEquals(outcome, {status: "done", result: {acknowledgedBy: (), incidentState: "resolved"}});
+    test:assertEquals(outcome, {status: "done", result: {acknowledgedBy: (), incidentState: "resolved",
+        message: "Resolved"}});
+}
+
+@test:Config
+function testDoneMessageFallsBackWithoutAcknowledger() {
+    test:assertEquals(acknowledgedOutcome((), "acknowledged").result,
+            {acknowledgedBy: (), incidentState: "acknowledged", message: "Acknowledged"});
+    test:assertEquals(acknowledgedOutcome(" ", "acknowledged").result,
+            {acknowledgedBy: " ", incidentState: "acknowledged", message: "Acknowledged"});
 }
 
 @test:Config
