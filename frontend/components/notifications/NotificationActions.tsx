@@ -35,9 +35,6 @@ import {
 } from "react-native";
 import { useSelector } from "react-redux";
 
-/** Server action types this build knows how to show; others are hidden. */
-export const KNOWN_SERVER_ACTION_TYPES = ["sre-acknowledge"] as const;
-
 /** Confirmations this build can give; an action asking for any other is hidden. */
 export const SUPPORTED_CONFIRMS = ["none", "tap"] as const;
 
@@ -66,17 +63,14 @@ export interface ActionView {
 export const FAILED_FALLBACK_MESSAGE = "The action didn't go through. Try again.";
 
 /**
- * Whether this build can show the action at all: known kind and type, usable target,
- * and a confirmation it can give.
+ * Whether this build can show the action at all: a known kind, a usable target, and a
+ * confirmation it can give. A server action's type is the backend's business: the app
+ * POSTs every server action the same way, so a new or renamed type needs no app change.
  */
 export const isActionSupported = (action: NotificationAction): boolean => {
   const confirm = action.confirm ?? "none";
   if (!(SUPPORTED_CONFIRMS as readonly string[]).includes(confirm)) return false;
-  if (action.kind === "server") {
-    return (KNOWN_SERVER_ACTION_TYPES as readonly string[]).includes(
-      action.type ?? ""
-    );
-  }
+  if (action.kind === "server") return true;
   if (action.kind === "route") {
     const appId = action.target?.microAppId;
     return typeof appId === "string" && appId.trim() !== "";
@@ -91,7 +85,17 @@ const isPast = (timestamp: string | null | undefined, now: number) => {
   return Number.isNaN(time) || time <= now;
 };
 
+const nonEmpty = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+/**
+ * A done action's button text. The backend words it in `result.message` (e.g. "Assigned
+ * to alice@example.com"), so changing it needs no app release. Older backends don't send
+ * one; for those, sre-acknowledge keeps its "Acknowledged by …" and anything else reads Done.
+ */
 const doneLabel = (action: NotificationAction): string => {
+  const message = action.state?.result?.message;
+  if (nonEmpty(message)) return message;
   if (action.type !== "sre-acknowledge") return "Done";
   const by = action.state?.result?.acknowledgedBy;
   return typeof by === "string" && by.trim()
