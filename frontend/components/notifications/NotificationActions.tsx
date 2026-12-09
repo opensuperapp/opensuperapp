@@ -24,16 +24,46 @@ import type {
 } from "@/hooks/useNotifications";
 import { openMicroApp } from "@/utils/openMicroApp";
 import { router } from "expo-router";
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Alert,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
 import { useSelector } from "react-redux";
+
+/**
+ * The buttons on one line. It scrolls sideways if, and only if, it is wider than the cell:
+ * a row that fits stays put, with no bounce and no scroll bar.
+ */
+function ButtonRow({ children }: { children: ReactNode }) {
+  const [boxWidth, setBoxWidth] = useState(0);
+  const [contentWidth, setContentWidth] = useState(0);
+  // Half a point of slack: layout rounding must not turn a row that fits into one that scrolls.
+  const overflows = boxWidth > 0 && contentWidth > boxWidth + 0.5;
+  return (
+    <ScrollView
+      testID="notification-action-row"
+      horizontal
+      scrollEnabled={overflows}
+      showsHorizontalScrollIndicator={overflows}
+      bounces={overflows}
+      onLayout={(event) => setBoxWidth(event.nativeEvent.layout.width)}
+      onContentSizeChange={(width) => setContentWidth(width)}
+      contentContainerStyle={ROW_CONTENT}
+      style={ROW}
+    >
+      {children}
+    </ScrollView>
+  );
+}
+
+const ROW = { flexGrow: 0 } as const;
+const ROW_CONTENT = { flexDirection: "row", gap: 8 } as const;
 
 /** Confirmations this build can give; an action asking for any other is hidden. */
 export const SUPPORTED_CONFIRMS = ["none", "tap"] as const;
@@ -273,7 +303,7 @@ export function NotificationActions({ notification }: Props) {
 
   return (
     <View style={styles.container}>
-      <View style={styles.buttons}>
+      <ButtonRow>
         {views.map(({ action, view }) => {
           // Done and expired are statuses, not calls to act: a grey tint (text2) whatever the style.
           const muted = view.phase === "done" || view.phase === "expired";
@@ -309,7 +339,7 @@ export function NotificationActions({ notification }: Props) {
             />
           );
         })}
-      </View>
+      </ButtonRow>
       {views
         .filter(({ view }) => view.errorText)
         .map(({ action, view }) => (
@@ -332,11 +362,6 @@ const createStyles = (colors: ThemeColors) =>
     container: {
       marginTop: 8,
       gap: 6,
-    },
-    buttons: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 8,
     },
     error: {
       fontFamily: soraFamily[400],

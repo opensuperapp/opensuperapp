@@ -785,4 +785,54 @@ describe("NotificationActions", () => {
       expect(style.maxWidth).toBe("100%");
     });
   });
+  describe("button row", () => {
+    const row = () =>
+      tree.root.find(
+        (node) => node.props.testID === "notification-action-row" && node.props.horizontal
+      );
+    const layOut = (box: number, content: number) =>
+      act(() => {
+        row().props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: box, height: 36 } } });
+        row().props.onContentSizeChange(content, 36);
+      });
+
+    it("does not scroll before it is measured", () => {
+      render([acknowledge(null), route({ microAppId: APP_ID })]);
+
+      expect(row().props.scrollEnabled).toBe(false);
+      expect(row().props.showsHorizontalScrollIndicator).toBe(false);
+    });
+
+    it("does not scroll when the buttons fit", () => {
+      render([acknowledge(null), route({ microAppId: APP_ID })]);
+      layOut(300, 300);
+
+      expect(row().props.scrollEnabled).toBe(false);
+      expect(row().props.bounces).toBe(false);
+    });
+
+    it("ignores sub-point rounding", () => {
+      render([acknowledge(null), route({ microAppId: APP_ID })]);
+      layOut(300, 300.4);
+
+      expect(row().props.scrollEnabled).toBe(false);
+    });
+
+    it("scrolls sideways only when the buttons are wider than the cell", () => {
+      render([acknowledge(null), route({ microAppId: APP_ID })]);
+      layOut(300, 420);
+
+      expect(row().props.scrollEnabled).toBe(true);
+      expect(row().props.showsHorizontalScrollIndicator).toBe(true);
+      expect(row().props.bounces).toBe(true);
+    });
+
+    it("stops scrolling once the buttons fit again", () => {
+      render([acknowledge(null), route({ microAppId: APP_ID })]);
+      layOut(300, 420);
+      layOut(300, 200);
+
+      expect(row().props.scrollEnabled).toBe(false);
+    });
+  });
 });
