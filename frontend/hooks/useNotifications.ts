@@ -32,8 +32,9 @@ export interface NotificationActionState {
   actedBy: string | null;
   actedAt: string | null;
   /**
-   * Handler output: `{acknowledgedBy, incidentState}` for sre-acknowledge when done,
-   * `{error}` when failed.
+   * Handler output. When done, `message` is the button's text (e.g. "Acknowledged by
+   * alice@example.com"); sre-acknowledge also carries `{acknowledgedBy, incidentState}`.
+   * When failed, `{error}`, shown under the button.
    */
   result: Record<string, unknown> | null;
 }
@@ -50,7 +51,7 @@ export interface NotificationAction {
   id: string;
   kind: "server" | "route" | (string & {});
   label: string;
-  /** Server actions only; the app knows "sre-acknowledge". */
+  /** Server actions only. Which handler runs is the backend's; the app shows any type. */
   type?: string | null;
   /** Route actions only. */
   target?: NotificationActionTarget | null;

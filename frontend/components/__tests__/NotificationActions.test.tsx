@@ -199,6 +199,24 @@ describe("getActionView", () => {
     expect(getActionView(acknowledge(state("done")), { now: NOW }).label).toBe("Acknowledged");
   });
 
+  it("done with a message: the backend's words, whatever the type", () => {
+    for (const type of ["sre-acknowledge", "csm-assign"]) {
+      const view = getActionView(
+        acknowledge(state("done", { message: "Assigned to alice@example.com", acknowledgedBy: "bob@example.com" }), { type }),
+        { now: NOW }
+      );
+      expect(view).toMatchObject({ phase: "done", label: "Assigned to alice@example.com", disabled: true });
+    }
+  });
+
+  it.each([["blank", "  "], ["not a string", 42]])(
+    "done with a %s message: falls back to the old text",
+    (_, message) => {
+      const view = getActionView(acknowledge(state("done", { message, acknowledgedBy: "alice@example.com" })), { now: NOW });
+      expect(view.label).toBe("Acknowledged by alice@example.com");
+    }
+  );
+
   it("done (another type): Done", () => {
     const view = getActionView(acknowledge(state("done"), { type: "other-type" }), { now: NOW });
     expect(view).toMatchObject({ phase: "done", label: "Done", disabled: true });
@@ -427,8 +445,6 @@ describe("NotificationActions", () => {
   });
 
   it.each([
-    ["an unknown server type", [acknowledge(null, { type: "launch-missiles" })]],
-    ["a server action with no type", [acknowledge(null, { type: null })]],
     ["an unknown kind", [acknowledge(null, { kind: "webhook" })]],
     ["a route action without a micro app", [route(null)]],
     ["no actions", []],
@@ -438,8 +454,17 @@ describe("NotificationActions", () => {
     expect(tree.toJSON()).toBeNull();
   });
 
+  it.each([
+    ["a type this build has never seen", { type: "csm-assign" }],
+    ["no type", { type: null }],
+  ])("shows a server action with %s: the type is the backend's", (_, overrides) => {
+    render([acknowledge(null, { ...overrides, label: "Assign to me" })]);
+
+    expect(buttonText("acknowledge")).toBe("Assign to me");
+  });
+
   it("hides only the unknown action next to a known one", () => {
-    render([acknowledge(), { ...acknowledge(null, { type: "launch-missiles" }), id: "other" }]);
+    render([acknowledge(), { ...acknowledge(null, { kind: "webhook" }), id: "other" }]);
 
     expect(buttonText("acknowledge")).toBe("Acknowledge");
     expect(
